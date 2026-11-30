@@ -23,7 +23,7 @@ def fingerprint(p):
         norm.append(json.dumps(obj,sort_keys=True,separators=(',',':')))
     return hashlib.sha256('\n'.join(sorted(norm)).encode()).hexdigest()
 
-def rows_for(data):
+def rows_for(data, baseline):
     splits=read(data/'splits.json'); ids={}
     for split in ('train','val','test'):
         for sid in splits[split]:
@@ -35,9 +35,17 @@ def rows_for(data):
     if len(rows)!=len(ids) or set(ids)!={r['scenario'] for r in rows} or len({r['fingerprint'] for r in rows})!=len(rows):
         raise ValueError('Manifest coverage/uniqueness mismatch')
     prov=read(data/'fixed_provenance.json')
+    # The source manifest records the original input-network identity,
+    # not the hash of the completed baseline network used by the GNN.
+    source_hash = read(baseline/'scenario.json').get('baseline_hashes', {}).get('network')
+    if not source_hash:
+        raise ValueError('Missing original baseline network hash in scenario.json')
     for r in rows:
-        if ids[r['scenario']]!=r['split'] or r['baseline_network_hash']!=prov['baseline_network_sha256']:
-            raise ValueError(f'Split/baseline mismatch {r}')
+        if ids[r['scenario']] != r['split']:
+            raise ValueError(f'Split mismatch: {r["scenario"]}')
+        if r['baseline_network_hash'] != source_hash:
+            raise ValueError(f'Original baseline hash mismatch: {r["scenario"]}; '
+                             f'manifest={r["baseline_network_hash"]}, expected={source_hash}')
     if prov['travel_time_hour']!=f.ROUTING['hour_start']: raise ValueError('Hour mismatch')
     return rows,prov
 
@@ -80,7 +88,7 @@ def main():
     p.add_argument('--historical-scores',type=Path); p.add_argument('--workers',type=int,default=16)
     p.add_argument('--audit-only',action='store_true'); a=p.parse_args()
     if a.workers<1: p.error('--workers must be positive')
-    rows,prov=rows_for(a.gnn_dir); ref,mask=f.validate_reference(a.reference,a.spatial)
+    rows,prov=rows_for(a.gnn_dir, a.baseline); ref,mask=f.validate_reference(a.reference,a.spatial)
     if f.scenario_hashes(a.baseline)!=mask['baseline_scenario_sha256'] or f.sha(a.baseline/'network.xml.gz')!=prov['baseline_network_sha256']:
         raise ValueError('Baseline mismatch')
     if f.sha(a.baseline/'targets/linkstats.txt.gz')!=prov['baseline_linkstats_sha256']: raise ValueError('Baseline linkstats mismatch')
