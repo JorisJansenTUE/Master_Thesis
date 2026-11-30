@@ -3,25 +3,25 @@
 #SBATCH --partition=mech-cst-mov.cpu.q
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=16
+#SBATCH --cpus-per-task=32
 #SBATCH --mem=48G
 #SBATCH --time=08:00:00
-#SBATCH --output=/vast.mnt/home/20201733/Master_Thesis/slurm_logs/gnn_retrain_eval_%j.out
-#SBATCH --error=/vast.mnt/home/20201733/Master_Thesis/slurm_logs/gnn_retrain_eval_%j.err
+#SBATCH --output=/vast.mnt/home/20201733/Master_Thesis/slurm_logs/gnn_retrain_v2_eval_%j.out
+#SBATCH --error=/vast.mnt/home/20201733/Master_Thesis/slurm_logs/gnn_retrain_v2_eval_%j.err
 set -Eeuo pipefail
 
 # Python process-parallel evaluation; all workers run within this one SLURM job.
 # Specify RUN_TAG explicitly to prevent accidentally evaluating the old model.
 PROJECT_ROOT="${PROJECT_ROOT:-/vast.mnt/home/20201733/Master_Thesis}"
 BASE="${BASE:-/vast.mnt/home/20201733/locarno_ETH_Model}"
-GNN_DATA="${GNN_DATA:-$BASE/gnn_training_tt_delay_expanded_v2}"
+GNN_DATA="${GNN_DATA:-$BASE/gnn_training_tt_delay_expanded_v3}"
 VENV="${VENV:-/vast.mnt/home/20201733/Master_Thesis/.venv-gnn}"
-RUN_TAG="${RUN_TAG:-tt_delay_001}"
+RUN_TAG="${RUN_TAG:-tt_delay_trial08_added}"
 EVAL_SPLIT="${EVAL_SPLIT:-test}"
 CHECKPOINT="${CHECKPOINT:-$GNN_DATA/runs/$RUN_TAG/best.pt}"
 OUTPUT="${OUTPUT:-$GNN_DATA/runs/$RUN_TAG/evaluation_${EVAL_SPLIT}_parallel}"
 HISTORY="${HISTORY:-$GNN_DATA/runs/$RUN_TAG/history.csv}"
-WORKERS="${WORKERS:-8}"
+WORKERS="${WORKERS:-16}"
 THREADS_PER_WORKER="${THREADS_PER_WORKER:-2}"
 PLOTS="${PLOTS:-1}"
 SAVE_PREDICTIONS="${SAVE_PREDICTIONS:-1}"
