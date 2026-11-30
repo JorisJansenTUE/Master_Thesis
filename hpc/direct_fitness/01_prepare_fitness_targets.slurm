@@ -19,6 +19,7 @@ module load "${GA_PYTHON_MODULE:-Python/3.10.13}"
 cd "$PROJECT_ROOT"
 args=()
 [[ "${AUDIT_ONLY:-0}" != 1 ]] || args+=(--audit-only)
+[[ "${USE_HISTORICAL:-0}" != 1 ]] || args+=(--use-historical)
 "$PYTHON_BIN" -u -m gnn_surrogate.direct_fitness.prepare --gnn-dir "$GNN_DATA" \
   --baseline "$HISTORICAL_BASELINE" --spatial "$SPATIAL_DIR" --reference "$REFERENCE_FILE" \
   --historical-scores "$TRIAL08_DIR/fitness_scores.csv.gz" --out "$LABELS" \
