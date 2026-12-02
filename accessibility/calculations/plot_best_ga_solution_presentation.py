@@ -360,115 +360,127 @@ def plot_change_cells(ax, grid, values, t1, t2, muni):
         ax=ax,color='#b5c0c8',linewidth=.6,zorder=5)
 
 
-def change_map(a, grid, streets, muni, stats, threshold, bf, sf, weighted=True,
-               modes=None, stem=None, title=None, portrait=False):
-    modes = list(MODES.keys()) if modes is None else list(modes)
-    values, t1, t2 = change_classes(grid, weighted)
+def change_map(a, grid, streets, muni, stats, threshold, bf, sf, weighted=True):
+    values,t1,t2=change_classes(grid,weighted)
     print(f'{"Weighted" if weighted else "Local"} improvement class breaks (pp): {t1:g}, {t2:g}')
-    if portrait:
-        width, height = 7.2, 10.6
+    fig=plt.figure(figsize=(16,8),facecolor='white')
+    fig.text(.035,.945,'Where accessibility improves',fontsize=27,fontweight='bold',color=INK,va='top')
+    label='Population-weighted contribution to insufficiency' if weighted else 'Local accessibility insufficiency by neighbourhood'
+    fig.text(.037,.877,label+'  |  20 min',fontsize=13,color=MUTED,va='top')
+    j0,j1=1-bf['fitness'],1-sf['fitness']
+    relative=100*(j0-j1)/j0 if j0>0 else None
+    if relative is not None:
+        headline=f'{abs(relative):.1f}% '+('less insufficiency' if relative>=0 else 'more insufficiency')
     else:
-        width, height = 16, 8
-    fig = plt.figure(figsize=(width, height), facecolor='white')
-    if title is None:
-        title = 'Where accessibility improves'
-    fig.text(.06 if portrait else .035, .962 if portrait else .945, title, fontsize=24 if portrait else 27,
+        headline=f'{100*(j0-j1):+.2f} pp reduction'
+    fig.text(.965,.945,headline,ha='right',va='top',fontsize=23,fontweight='bold',
+             color='#174d80' if j1<=j0 else '#9b410b')
+    fig.text(.965,.877,f'Overall weighted insufficiency: {100*j0:.2f}% → {100*j1:.2f}%',ha='right',va='top',fontsize=13,color=MUTED)
+    bounds=padded_bounds(grid.total_bounds,.035)
+    indexed=stats.set_index('mode')
+    for i,m in enumerate(MODES):
+        left=.025+i*.325
+        center=left+.15
+        fig.text(center,.775,MODES[m],ha='center',fontsize=19,fontweight='bold',color=INK)
+        ax=fig.add_axes([left,.31,.30,.445])
+        plot_change_cells(ax,grid,values[m],t1,t2,muni)
+        map_frame(ax,bounds,north=(i==2))
+        row=indexed.loc[m]
+        fig.text(center,.287,f'{row.baseline_sufficient_pct:.1f}% → {row.scenario_sufficient_pct:.1f}%',
+                 ha='center',fontsize=19,fontweight='bold',color=INK)
+        fig.text(center,.249,f'Residents reaching ≥ {threshold:,.0f} jobs',ha='center',fontsize=10.5,color=MUTED)
+        if weighted:
+            fig.text(center,.215,f'{row.objective_reduction_pp:+.3f} pp contribution to improvement',
+                     ha='center',fontsize=11,color=MUTED)
+        else:
+            fig.text(center,.215,f'{row.residents_in_improved_cells:,.0f} residents in improved areas',
+                     ha='center',fontsize=11,color=MUTED)
+    # Compact, explicitly labelled discrete legend (open-ended extremes).
+    fig.text(.5,.163,('Reduction in contribution to overall insufficiency (pp)' if weighted
+             else 'Reduction in local squared insufficiency (percentage points)'),
+             ha='center',fontsize=11.5,color=INK,fontweight='medium')
+    def fmt(x): return f'{x:.2g}'
+    labels=[f'< −{fmt(t2)}',f'−{fmt(t2)} to −{fmt(t1)}',f'−{fmt(t1)} to <0',
+            'No change',f'>0 to +{fmt(t1)}',f'+{fmt(t1)} to +{fmt(t2)}',f'> +{fmt(t2)}']
+    # Nonzero classes exclude zero; thresholds at the inner edge go to the
+    # lower magnitude class. Legend describes the numeric intervals.
+    ax=fig.add_axes([.19,.092,.62,.045]); ax.set_xlim(0,7); ax.set_ylim(0,1); ax.axis('off')
+    for k,(c,lab) in enumerate(zip(CHANGE_COLORS,labels)):
+        ax.add_patch(Rectangle((k+.015,.38),.97,.62,facecolor=c,edgecolor='#d4dade' if k==3 else 'none',linewidth=.5))
+        ax.text(k+.5,.25,lab,ha='center',va='top',fontsize=9.0,color=INK)
+    fig.text(.175,.125,'Worse',ha='right',va='center',fontsize=12,fontweight='bold',color=CHANGE_COLORS[0])
+    fig.text(.825,.125,'Better',ha='left',va='center',fontsize=12,fontweight='bold',color=CHANGE_COLORS[-1])
+    handles=[Patch(facecolor=NO_RESIDENTS,edgecolor='none',label='No residents')]
+    if muni is not None: handles.append(Line2D([0],[0],color='#75818a',ls=':',label='Municipality boundary'))
+    fig.legend(handles=handles,loc='lower center',bbox_to_anchor=(.5,.012),ncol=len(handles),frameon=False,fontsize=10)
+    save(fig,a.output,'best_ga_weighted_insufficiency_change' if weighted else 'best_ga_local_insufficiency_change')
+
+
+
+# Both figures use the same physical canvas size for side-by-side slide placement.
+PORTRAIT_SIZE = (7.2, 10.6)
+
+
+def portrait_improvement_map(a, grid, muni, stats, threshold, bf, sf):
+    # Use the same class limits, values and full three-mode denominator as the
+    # landscape weighted map, even though only bicycle and PT are displayed.
+    values, t1, t2 = change_classes(grid, weighted=True)
+    fig = plt.figure(figsize=PORTRAIT_SIZE, facecolor='white')
+    fig.text(.05, .969, 'Accessibility improvements', fontsize=22,
              fontweight='bold', color=INK, va='top')
-    label = 'Population-weighted contribution to insufficiency' if weighted else 'Local accessibility insufficiency by neighbourhood'
-    fig.text(.062 if portrait else .037, .926 if portrait else .877, label+'  |  20 min',
-             fontsize=11.5 if portrait else 13, color=MUTED, va='top')
+    fig.text(.05, .929, 'Population-weighted change in insufficiency',
+             fontsize=12, color=MUTED, va='top')
     j0, j1 = 1-bf['fitness'], 1-sf['fitness']
     relative = 100*(j0-j1)/j0 if j0>0 else None
     if relative is not None:
         headline = f'{abs(relative):.1f}% '+('less insufficiency' if relative>=0 else 'more insufficiency')
     else:
         headline = f'{100*(j0-j1):+.2f} pp reduction'
-    if portrait:
-        fig.text(.06, .892, headline, fontsize=18, fontweight='bold',
-                 color='#174d80' if j1<=j0 else '#9b410b', va='top')
-        fig.text(.06, .865, f'Overall weighted insufficiency: {100*j0:.2f}% → {100*j1:.2f}%',
-                 fontsize=11.2, color=MUTED, va='top')
-    else:
-        fig.text(.965, .945, headline, ha='right', va='top', fontsize=23, fontweight='bold',
-                 color='#174d80' if j1<=j0 else '#9b410b')
-        fig.text(.965, .877, f'Overall weighted insufficiency: {100*j0:.2f}% → {100*j1:.2f}%', ha='right', va='top', fontsize=13, color=MUTED)
+    fig.text(.05, .891, headline, fontsize=18, fontweight='bold',
+             color='#174d80' if j1<=j0 else '#9b410b', va='top')
+    fig.text(.05, .858, f'All three modes: {100*j0:.2f}% → {100*j1:.2f}%',
+             fontsize=11, color=MUTED, va='top')
+
     bounds = padded_bounds(grid.total_bounds, .035)
     indexed = stats.set_index('mode')
+    # Each row reserves separate space for the heading, map, and two captions.
+    for i, (m, top) in enumerate((('bike', .814), ('pt', .478))):
+        fig.text(.5, top, MODES[m], ha='center', va='top',
+                 fontsize=17, fontweight='bold', color=INK)
+        ax = fig.add_axes([.055, top-.260, .89, .228])
+        plot_change_cells(ax, grid, values[m], t1, t2, muni)
+        map_frame(ax, bounds, north=(i==1))
+        row = indexed.loc[m]
+        fig.text(.5, top-.268,
+                 f'{row.baseline_sufficient_pct:.1f}% → {row.scenario_sufficient_pct:.1f}% of residents sufficient',
+                 ha='center', va='top', fontsize=12, fontweight='bold', color=INK)
+        fig.text(.5, top-.293, f'Contribution to improvement: {row.objective_reduction_pp:+.3f} pp',
+                 ha='center', va='top', fontsize=10.5, color=MUTED)
 
-    if portrait:
-        n = len(modes)
-        y_top = .785
-        panel_h = .26 if n == 2 else .19
-        gap = .035 if n == 2 else .025
-        map_w = .74
-        map_x = .13
-        for i, m in enumerate(modes):
-            top = y_top - i*(panel_h + gap)
-            fig.text(.5, top + .01, MODES[m], ha='center', fontsize=16, fontweight='bold', color=INK)
-            ax = fig.add_axes([map_x, top-panel_h, map_w, panel_h-0.012])
-            plot_change_cells(ax, grid, values[m], t1, t2, muni)
-            map_frame(ax, bounds, north=(i == n-1))
-            row = indexed.loc[m]
-            fig.text(.5, top-panel_h-0.014, f'{row.baseline_sufficient_pct:.1f}% → {row.scenario_sufficient_pct:.1f}% of residents sufficient',
-                     ha='center', fontsize=11.5, fontweight='bold', color=INK)
-            if weighted:
-                fig.text(.5, top-panel_h-0.038, f'Net contribution to improvement: {row.objective_reduction_pp:+.3f} pp',
-                         ha='center', fontsize=10.5, color=MUTED)
-            else:
-                fig.text(.5, top-panel_h-0.038, f'Residents in improved cells: {row.residents_in_improved_cells:,.0f}',
-                         ha='center', fontsize=10.5, color=MUTED)
-        leg_y = .065
-        fig.text(.5, leg_y+.06, ('Reduction in contribution to overall insufficiency (pp)' if weighted
-                 else 'Reduction in local squared insufficiency (percentage points)'),
-                 ha='center', fontsize=10.8, color=INK, fontweight='medium')
-        labels = [f'< −{t2:.2g}', f'−{t2:.2g} to −{t1:.2g}', f'−{t1:.2g} to <0',
-                  'No change', f'>0 to +{t1:.2g}', f'+{t1:.2g} to +{t2:.2g}', f'> +{t2:.2g}']
-        ax = fig.add_axes([.12, leg_y, .76, .05]); ax.set_xlim(0, 7); ax.set_ylim(0, 1); ax.axis('off')
-        for k, (c, lab) in enumerate(zip(CHANGE_COLORS, labels)):
-            ax.add_patch(Rectangle((k+.015, .42), .97, .55, facecolor=c, edgecolor='#d4dade' if k==3 else 'none', linewidth=.5))
-            ax.text(k+.5, .22, lab, ha='center', va='top', fontsize=8.2, color=INK)
-        fig.text(.11, leg_y+.032, 'Worse', ha='right', va='center', fontsize=10.5, fontweight='bold', color=CHANGE_COLORS[0])
-        fig.text(.89, leg_y+.032, 'Better', ha='left', va='center', fontsize=10.5, fontweight='bold', color=CHANGE_COLORS[-1])
-        handles = [Patch(facecolor=NO_RESIDENTS, edgecolor='none', label='No residents')]
-        if muni is not None:
-            handles.append(Line2D([0], [0], color='#75818a', ls=':', label='Municipality boundary'))
-        fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(.5, .012),
-                   ncol=len(handles), frameon=False, fontsize=9.5)
-    else:
-        for i, m in enumerate(modes):
-            left = .025 + i*.325
-            center = left + .15
-            fig.text(center, .775, MODES[m], ha='center', fontsize=19, fontweight='bold', color=INK)
-            ax = fig.add_axes([left, .31, .30, .445])
-            plot_change_cells(ax, grid, values[m], t1, t2, muni)
-            map_frame(ax, bounds, north=(i == len(modes)-1))
-            row = indexed.loc[m]
-            fig.text(center, .287, f'{row.baseline_sufficient_pct:.1f}% → {row.scenario_sufficient_pct:.1f}%', ha='center', fontsize=19, fontweight='bold', color=INK)
-            fig.text(center, .249, f'Residents reaching ≥ {threshold:,.0f} jobs', ha='center', fontsize=10.5, color=MUTED)
-            if weighted:
-                fig.text(center, .215, f'{row.objective_reduction_pp:+.3f} pp contribution to improvement',
-                         ha='center', fontsize=11, color=MUTED)
-            else:
-                fig.text(center, .215, f'{row.residents_in_improved_cells:,.0f} residents in improved areas',
-                         ha='center', fontsize=11, color=MUTED)
-        fig.text(.5, .163, ('Reduction in contribution to overall insufficiency (pp)' if weighted
-                 else 'Reduction in local squared insufficiency (percentage points)'),
-                 ha='center', fontsize=11.5, color=INK, fontweight='medium')
-        labels = [f'< −{t2:.2g}', f'−{t2:.2g} to −{t1:.2g}', f'−{t1:.2g} to <0',
-                  'No change', f'>0 to +{t1:.2g}', f'+{t1:.2g} to +{t2:.2g}', f'> +{t2:.2g}']
-        ax = fig.add_axes([.19, .092, .62, .045]); ax.set_xlim(0, 7); ax.set_ylim(0, 1); ax.axis('off')
-        for k, (c, lab) in enumerate(zip(CHANGE_COLORS, labels)):
-            ax.add_patch(Rectangle((k+.015, .38), .97, .62, facecolor=c, edgecolor='#d4dade' if k==3 else 'none', linewidth=.5))
-            ax.text(k+.5, .25, lab, ha='center', va='top', fontsize=9.0, color=INK)
-        fig.text(.175, .125, 'Worse', ha='right', va='center', fontsize=12, fontweight='bold', color=CHANGE_COLORS[0])
-        fig.text(.825, .125, 'Better', ha='left', va='center', fontsize=12, fontweight='bold', color=CHANGE_COLORS[-1])
-        handles = [Patch(facecolor=NO_RESIDENTS, edgecolor='none', label='No residents')]
-        if muni is not None:
-            handles.append(Line2D([0], [0], color='#75818a', ls=':', label='Municipality boundary'))
-        fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(.5, .012), ncol=len(handles), frameon=False, fontsize=10)
-
-    stem = stem or ('best_ga_weighted_insufficiency_change' if weighted else 'best_ga_local_insufficiency_change')
-    save(fig, a.output, stem)
+    # Two-line interval labels prevent the long decimal ranges from colliding.
+    # The bins themselves and their boundaries are not changed.
+    f1, f2 = f'{t1:.2g}', f'{t2:.2g}'
+    labels = [f'< −{f2}', f'−{f2}\nto −{f1}', f'−{f1}\nto <0',
+              '0\nNo change', f'>0 to\n+{f1}', f'+{f1}\nto +{f2}', f'> +{f2}']
+    fig.text(.5, .140, 'Change in contribution to overall insufficiency (pp)',
+             ha='center', va='top', fontsize=11, color=INK)
+    fig.text(.07, .111, 'Worse', ha='left', va='bottom',
+             fontsize=10, fontweight='bold', color=CHANGE_COLORS[0])
+    fig.text(.93, .111, 'Better', ha='right', va='bottom',
+             fontsize=10, fontweight='bold', color=CHANGE_COLORS[-1])
+    ax = fig.add_axes([.07, .087, .86, .021])
+    ax.set_xlim(0,7); ax.set_ylim(0,1); ax.axis('off')
+    for k,(c,lab) in enumerate(zip(CHANGE_COLORS, labels)):
+        ax.add_patch(Rectangle((k+.015,0), .97,1, facecolor=c,
+                     edgecolor='#d4dade' if k==3 else 'none', linewidth=.5))
+        ax.text(k+.5, -.28, lab, ha='center', va='top', fontsize=8.2,
+                color=INK, linespacing=1.1)
+    handles = [Patch(facecolor=NO_RESIDENTS, edgecolor='none', label='No residents')]
+    if muni is not None:
+        handles.append(Line2D([0],[0],color='#75818a',ls=':',label='Municipality boundary'))
+    fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(.5,.012),
+               ncol=len(handles), frameon=False, fontsize=10)
+    save(fig,a.output,'best_ga_weighted_insufficiency_change_bike_pt')
 
 
 def detail_bounds(grid, display, explicit=None):
@@ -521,36 +533,36 @@ def intervention_map(a,grid,streets,interventions,muni,budget):
     display = interventions.drop_duplicates(['segment_id','intervention_type'])
     zoom = detail_bounds(grid, display, a.zoom_bounds)
     print('Detail map bounds (EPSG:2056):', ' '.join(f'{v:.0f}' for v in zoom))
-    fig = plt.figure(figsize=(7.2, 10.6), facecolor='white')
-    fig.text(.06,.965,'Proposed road-space interventions',fontsize=24,fontweight='bold',color=INK,va='top')
-    fig.text(.062,.93,'Best MATSim-verified design  |  50 km maximum budget',fontsize=11.5,color=MUTED,va='top')
-    fig.text(.06,.895,f'{budget/1000:.1f} km used  ·  {len(interventions):,} interventions',fontsize=16,fontweight='bold',color=INK,va='top')
+    fig = plt.figure(figsize=PORTRAIT_SIZE, facecolor='white')
+    fig.text(.05,.969,'Road-space interventions',fontsize=22,fontweight='bold',color=INK,va='top')
+    fig.text(.05,.929,'Best verified design  |  50 km maximum budget',fontsize=12,color=MUTED,va='top')
+    fig.text(.05,.891,f'{budget/1000:.1f} km used  ·  {len(interventions):,} interventions',fontsize=18,fontweight='bold',color=INK,va='top')
 
-    fig.text(.06,.835,'Study-area overview',fontsize=15.5,fontweight='bold',color=INK)
-    ax1 = fig.add_axes([.08,.545,.84,.245])
+    fig.text(.5,.814,'Study-area overview',ha='center',va='top',fontsize=17,fontweight='bold',color=INK)
+    ax1 = fig.add_axes([.055,.54,.89,.242])
     full_bounds = padded_bounds(grid.total_bounds, .05)
     intervention_panel(ax1, grid, streets, display, muni, full_bounds, detail=False)
     x0,y0,x1,y1 = zoom
     ax1.add_patch(Rectangle((x0,y0),x1-x0,y1-y0,fill=False,edgecolor=INK,linewidth=1.2,linestyle='--',zorder=9))
 
-    fig.text(.06,.49,'Detail of intervention concentration',fontsize=15.5,fontweight='bold',color=INK)
-    ax2 = fig.add_axes([.08,.215,.84,.245])
+    fig.text(.5,.478,'Intervention detail',ha='center',va='top',fontsize=17,fontweight='bold',color=INK)
+    ax2 = fig.add_axes([.055,.204,.89,.242])
     intervention_panel(ax2, grid, streets, display, muni, zoom, detail=True)
 
-    y0_leg = .145
-    xs = [.08, .51, .08, .51]
-    ys = [y0_leg, y0_leg, .095, .095]
+    y0_leg = .156
+    xs = [.06, .53, .06, .53]
+    ys = [y0_leg, y0_leg, .093, .093]
     for (kind,(label,color)), x, y in zip(TYPES.items(), xs, ys):
         rr = interventions.loc[interventions['intervention_type'].eq(kind)]
         fig.add_artist(Line2D([x, x+.055], [y, y], transform=fig.transFigure, color=color, lw=4.5, solid_capstyle='round'))
-        fig.text(x+.07, y+.006, label, va='center', fontsize=11.5, fontweight='semibold', color=INK)
+        fig.text(x+.07, y+.006, label, va='center', fontsize=11, fontweight='semibold', color=INK)
         fig.text(x+.07, y-.016, f'{rr.length_m.sum()/1000:.2f} km  ·  {len(rr):,} interventions', va='center', fontsize=9.8, color=MUTED)
 
     handles = [Line2D([0],[0],color='#b4bec5',lw=1.5,label='Existing street network'),
                Line2D([0],[0],color=INK,lw=1.2,ls='--',label='Detail extent')]
     if muni is not None:
         handles.append(Line2D([0],[0],color='#98a3aa',ls=':',label='Municipality boundary'))
-    fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(.5,.034), ncol=len(handles), frameon=False, fontsize=9.3)
+    fig.legend(handles=handles, loc='lower center', bbox_to_anchor=(.5,.012), ncol=len(handles), frameon=False, fontsize=9.3)
     save(fig, a.output, 'best_ga_interventions')
 
 
@@ -565,9 +577,7 @@ def main():
     a.output.mkdir(parents=True, exist_ok=True)
     change_map(a, grid, streets, muni, stats, threshold, bf, sf)
     change_map(a, grid, streets, muni, stats, threshold, bf, sf, weighted=False)
-    change_map(a, grid, streets, muni, stats, threshold, bf, sf, weighted=True, modes=['bike','pt'],
-               stem='best_ga_weighted_insufficiency_change_bike_pt',
-               title='Where accessibility insufficiency improves', portrait=True)
+    portrait_improvement_map(a, grid, muni, stats, threshold, bf, sf)
     intervention_map(a, grid, streets, interventions, muni, budget)
     grid.to_file(a.output/'best_ga_insufficiency_change.gpkg', layer='insufficiency_change', driver='GPKG', index=False)
     interventions.to_file(a.output/'best_ga_interventions.gpkg', layer='interventions', driver='GPKG', index=False)
