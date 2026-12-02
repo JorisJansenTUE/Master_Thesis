@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 from gnn_surrogate.dataset.dataset import ScenarioDataset, load_splits
 from gnn_surrogate.training.train import _seed_everything, _device
 from gnn_surrogate.direct_accessibility.model import DirectAccessibilityGNN
-from gnn_surrogate.direct_accessibility.common import read,write,fixed_hashes,VERSION,sha
+from gnn_surrogate.direct_accessibility.common import read,write,fixed_hashes,VERSION,sha,external_test_records
 
 
 def load_labels(data,folder,external=False):
@@ -16,11 +16,16 @@ def load_labels(data,folder,external=False):
     if (prov['version']!=VERSION or prov['external']!=external or summary['targets_sha256']!=sha(path)
         or prov['manifest_sha256']!=sha(data/'preparation_metadata/source_manifest.csv')
         or prov['fixed_provenance']!=read(data/'fixed_provenance.json') or prov['fixed_files']!=fixed_hashes(data)
-        or (not external and prov['splits_sha256']!=sha(data/'splits.json'))): raise ValueError('Label provenance mismatch')
+        or prov['splits_sha256']!=sha(data/'splits.json')): raise ValueError('Label provenance mismatch')
     with np.load(path,allow_pickle=False) as z: arr={k:z[k] for k in z.files}
     ids=arr['scenario_ids'].tolist(); index={s:i for i,s in enumerate(ids)}
     with (data/'preparation_metadata/source_manifest.csv').open() as stream: records={r['scenario']:r for r in csv.DictReader(stream)}
-    splits={'test':ids} if external else load_splits(data/'splits.json')
+    if external:
+        selected=external_test_records(data)
+        records={r['scenario']:r for r in selected}
+        splits={'test':[r['scenario'] for r in selected]}
+        if ids!=splits['test']: raise ValueError('External test order mismatch')
+    else: splits=load_splits(data/'splits.json')
     if (len(index)!=len(ids) or set(index)!=set(records) or set(index)!=set(sum(splits.values(),[]))
         or any(records[s]['split']!=k for k,items in splits.items() for s in items)):
         raise ValueError('Scenario/split mismatch')

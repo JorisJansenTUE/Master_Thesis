@@ -11,7 +11,7 @@ from optimization.fitness import _load_hexagons
 from accessibility.calculations.evaluate import calculate_accessibility
 from accessibility.calculations.population_metrics import load_population
 
-from gnn_surrogate.direct_accessibility.common import read,write,fixed_hashes,VERSION
+from gnn_surrogate.direct_accessibility.common import read,write,fixed_hashes,VERSION,check_external_fixed,external_test_records
 
 def fingerprint(p):
     norm=[]
@@ -107,25 +107,21 @@ def work(task):
     return (sid,json.dumps(hashes,sort_keys=True),v.astype('<f8').tobytes(),m.tobytes(),fitness,source)
 
 def external_rows(data, baseline, training):
-    """Explicit test-only manifest; do not generate or modify splits."""
-    with (data/'preparation_metadata/source_manifest.csv').open() as s: rows=list(csv.DictReader(s))
+    """Use the test split of the original external dataset directly."""
+    rows=external_test_records(data)
     with (training/'preparation_metadata/source_manifest.csv').open() as s: original=list(csv.DictReader(s))
     sid={r['scenario'] for r in rows}; fp={r['fingerprint'] for r in rows}
-    if not rows or len(sid)!=len(rows) or len(fp)!=len(rows) or any(r['split']!='test' for r in rows):
-        raise ValueError('External manifest must contain unique test-only scenarios')
     if sid & {r['scenario'] for r in original} or fp & {r['fingerprint'] for r in original}:
-        raise ValueError('External scenarios overlap the original dataset')
+        raise ValueError('External test scenarios overlap the original dataset')
     source_hash=read(baseline/'scenario.json')['baseline_hashes']['network']
     if any(r['baseline_network_hash']!=source_hash for r in rows): raise ValueError('External source baseline mismatch')
-    prov=read(data/'fixed_provenance.json')
-    if prov!=read(training/'fixed_provenance.json') or fixed_hashes(data)!=fixed_hashes(training):
-        raise ValueError('External fixed inputs differ from training')
-    return rows,prov
+    check_external_fixed(training,data)
+    return rows,read(data/'fixed_provenance.json')
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     for n in ('gnn-dir','baseline','spatial','reference','out'): p.add_argument('--'+n,type=Path,required=True)
-    p.add_argument('--external-training-dir',type=Path,help='Test-only manifest mode; original v3 dataset for overlap checks')
+    p.add_argument('--external-training-dir',type=Path,help='Select existing external test split; original v3 dataset for overlap checks')
     p.add_argument('--workers',type=int,default=32); p.add_argument('--audit-only',action='store_true'); a=p.parse_args()
     if a.workers<1: p.error('Positive workers required')
     rows,prov=(external_rows(a.gnn_dir,a.baseline,a.external_training_dir) if a.external_training_dir else rows_for(a.gnn_dir,a.baseline))
@@ -160,9 +156,12 @@ def prepare(a,rows,prov,ref,mask):
     provenance=dict(version=VERSION,fitness_version=f.FITNESS_VERSION,settings=f.SETTINGS,reference_sha256=refsha,
         attachment_sha256=masksha,spatial_sha256=spatialsha,baseline_scenario_sha256=f.scenario_hashes(a.baseline),
         manifest_sha256=f.sha(a.gnn_dir/'preparation_metadata/source_manifest.csv'),fixed_provenance=prov,
-        fixed_files=fixed_hashes(a.gnn_dir),splits_sha256=None if a.external_training_dir else f.sha(a.gnn_dir/'splits.json'),
+        fixed_files=fixed_hashes(a.gnn_dir),splits_sha256=f.sha(a.gnn_dir/'splits.json'),
         external=bool(a.external_training_dir),external_training_manifest_sha256=f.sha(a.external_training_dir/'preparation_metadata/source_manifest.csv') if a.external_training_dir else None,hex_ids=hex_ids,modes=list(MODES),max_jobs=max_jobs,
         threshold_jobs=ref.threshold_jobs(COLUMN,'low'),baseline_fitness=base_fitness)
+    if a.external_training_dir:
+        provenance['external_training_fixed_files']=fixed_hashes(a.external_training_dir)
+        provenance['external_training_fixed_provenance']=read(a.external_training_dir/'fixed_provenance.json')
     pp=a.out/'provenance.json'
     if pp.exists() and read(pp)!=provenance: raise ValueError('Output provenance changed; choose fresh output directory')
     if not pp.exists(): write(pp,provenance)

@@ -35,8 +35,8 @@ def main():
     splits,arr,index,records,prov,summary=load_labels(a.gnn_dir,a.labels,a.external)
     ck=torch.load(a.checkpoint,map_location='cpu',weights_only=False); meta=ck['settings']; orig=meta['provenance']
     if a.external:
-        keys=('version','fitness_version','settings','reference_sha256','attachment_sha256','spatial_sha256','baseline_scenario_sha256','fixed_provenance','fixed_files','hex_ids','modes','max_jobs','threshold_jobs','baseline_fitness')
-        if any(orig[k]!=prov[k] for k in keys) or prov['external_training_manifest_sha256']!=orig['manifest_sha256'] or set(splits['test']) & set(sum(ck['splits'].values(),[])):
+        keys=('version','fitness_version','settings','reference_sha256','attachment_sha256','spatial_sha256','baseline_scenario_sha256','hex_ids','modes','max_jobs','threshold_jobs','baseline_fitness')
+        if (orig['fixed_files']!=prov['external_training_fixed_files'] or orig['fixed_provenance']!=prov['external_training_fixed_provenance'] or any(orig[k]!=prov[k] for k in keys)) or prov['external_training_manifest_sha256']!=orig['manifest_sha256'] or set(splits['test']) & set(sum(ck['splits'].values(),[])):
             raise ValueError('External evaluation provenance/overlap mismatch')
     elif ck['splits']!=splits or orig!=prov or meta['labels_sha256']!=summary['targets_sha256']: raise ValueError('Internal evaluation differs from training dataset')
     mean=np.asarray(meta['target_mean']); std=np.asarray(meta['target_std']); ids=splits['test']
