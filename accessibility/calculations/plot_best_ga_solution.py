@@ -163,7 +163,20 @@ def accessibility_changes(a, source, expected):
     for k in ('settings','spatial_sha256'):
         if bf['provenance'][k] != sf['provenance'][k]:
             raise ValueError(f'Baseline and scenario differ in {k}')
-    if read_json(a.baseline/'scenario.json')['baseline_hashes'] != read_json(source/'scenario.json')['baseline_hashes']:
+    original_hashes = read_json(
+        a.baseline/'scenario.json'
+    )['baseline_hashes']
+
+    completed_hashes = {
+        'network': sha(a.baseline/'network.xml.gz'),
+        'schedule': sha(a.baseline/'transit_schedule.xml.gz'),
+    }
+
+    candidate_hashes = read_json(
+        source/'scenario.json'
+    )['baseline_hashes']
+
+    if candidate_hashes not in (original_hashes, completed_hashes):
         raise ValueError('Scenario and baseline network provenance mismatch')
     grid = gpd.read_file(a.origins, layer='origins').to_crs('EPSG:2056')[['hex_id','geometry']].copy()
     grid['hex_id'] = grid['hex_id'].astype(str)
