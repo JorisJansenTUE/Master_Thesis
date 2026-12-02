@@ -3,6 +3,10 @@
 
 Run on HPC or locally with --baseline, --origins and --reference overrides.
 Requires numpy, pandas, matplotlib, geopandas. Outputs PNG and SVG.
+Thesis equations (11)-(14): accessibility itself is unweighted; the threshold
+is half the resident-weighted baseline car mean; local FGT2 insufficiency is
+squared relative shortfall; the aggregate objective weights residents equally
+and assigns each of the three modes equal importance.
 """
 from __future__ import annotations
 
@@ -110,7 +114,10 @@ def load(a):
         grid[f'{mode}_jobs'] = jobs
         grid[f'{mode}_gap_jobs'] = jobs - threshold
         grid[f'{mode}_shortfall'] = np.maximum(0., 1.-jobs/threshold)**2
+        # Eq. (13): local FGT2 insufficiency; Eq. (14): contribution to J.
+        # Preserve the existing modal-normalised column for QGIS compatibility.
         grid[f'{mode}_afi_contribution'] = pop * grid[f'{mode}_shortfall'] / pop.sum()
+        grid[f'{mode}_objective_contribution'] = grid[f'{mode}_afi_contribution'] / len(MODES)
         sufficient = jobs >= threshold
         summary.append(dict(mode=mode, threshold_jobs=threshold, n_hexagons=len(jobs),
                             n_unattached=int((~attached).sum()), n_sufficient=int(sufficient.sum()),
@@ -119,11 +126,19 @@ def load(a):
                             pct_population_sufficient=100*pop[sufficient].sum()/pop.sum(),
                             population_weighted_mean_jobs=np.average(jobs, weights=pop),
                             max_jobs=jobs.max(), max_surplus_jobs=max(0., (jobs-threshold).max()),
-                            mode_score=1-np.average(grid[f'{mode}_shortfall'], weights=pop)))
+                            mode_score=1-np.average(grid[f'{mode}_shortfall'], weights=pop),
+                            modal_insufficiency=float(grid[f'{mode}_afi_contribution'].sum()),
+                            objective_contribution=float(grid[f'{mode}_objective_contribution'].sum())))
     summary = pd.DataFrame(summary)
     expected = {c['mode']: c['mode_score'] for c in fitness['components']}
     if any(not np.isclose(r.mode_score, expected[r.mode], rtol=0, atol=1e-10) for r in summary.itertuples()):
         raise ValueError('Map values do not reproduce the saved production modal fitness')
+    grid['objective_contribution'] = sum(grid[f'{m}_objective_contribution'] for m in MODES)
+    objective = float(grid['objective_contribution'].sum())
+    if not np.isclose(objective, 1.-float(fitness['fitness']), rtol=0, atol=1e-10):
+        raise ValueError('Equation (14) contributions do not reproduce 1 - saved fitness')
+    summary['overall_objective'] = objective
+    summary['overall_fitness'] = 1.-objective
     return grid, summary, mean_car, threshold
 
 
@@ -157,7 +172,11 @@ def save(fig, output, stem):
 
 
 def map_axis(ax, grid, mode, kind, norm, cmap, roads, municipalities, inhabited_only):
-    col = f'{mode}_jobs' if kind == 'accessibility' else f'{mode}_gap_jobs'
+    col = {'accessibility': f'{mode}_jobs',
+           'sufficiency': f'{mode}_gap_jobs',
+           'weighted_insufficiency': f'{mode}_objective_pp'}[kind]
+    # The objective is defined for populated origins. Grey = outside O.
+    inhabited_only = inhabited_only or kind == 'weighted_insufficiency'
     visible = grid if not inhabited_only else grid.loc[grid['population'] > 0]
     if inhabited_only:
         grid.plot(ax=ax, color='#f3f3f3', edgecolor='#dddddd', linewidth=.20)
@@ -191,18 +210,31 @@ def map_axis(ax, grid, mode, kind, norm, cmap, roads, municipalities, inhabited_
 def maps(a, grid, summary, threshold, roads, municipalities):
     max_jobs = max(float(grid[f'{m}_jobs'].max()) for m in MODES)
     max_surplus = max(1., threshold, max_jobs-threshold)
+    # Percentage points of the dimensionless overall objective, not percent
+    # of the total observed insufficiency. Summed across all cells and modes
+    # these values equal 100 * J_AccSuff (and 100 * (1 - fitness)).
+    for m in MODES:
+        grid[f'{m}_objective_pp'] = 100. * grid[f'{m}_objective_contribution']
+    max_contribution = max(float(grid[f'{m}_objective_pp'].max()) for m in MODES)
     settings = {
         'accessibility': (Normalize(0, max(1., max_jobs)), 'viridis',
                           'Jobs reachable within 20 minutes', FMT,
                           'No network attachment for this mode'),
         'sufficiency': (TwoSlopeNorm(vmin=-threshold, vcenter=0, vmax=max_surplus), 'RdBu',
                         'Accessible jobs minus sufficiency threshold', SIGNED,
-                        'No network attachment (treated as zero jobs)')}
+                        'No network attachment (treated as zero jobs)'),
+        'weighted_insufficiency': (Normalize(0, max_contribution if max_contribution > 0 else 1.), 'Reds',
+                                   'Contribution to overall insufficiency (percentage points)',
+                                   FuncFormatter(lambda x, _: f'{x:.3f}'.rstrip('0').rstrip('.') if x else '0'),
+                                   'No network attachment (zero effective jobs)')}
+
     for kind, (norm, cmap, label, formatter, hatch_label) in settings.items():
-        title = 'Baseline job accessibility' if kind == 'accessibility' else 'Baseline accessibility deficit and surplus'
-        handles = [Patch(facecolor=GREY if kind == 'accessibility' else matplotlib.colormaps[cmap](0.),
+        title = {'accessibility': 'Baseline job accessibility',
+                 'sufficiency': 'Baseline accessibility deficit and surplus',
+                 'weighted_insufficiency': 'Population-weighted accessibility insufficiency'}[kind]
+        handles = [Patch(facecolor=GREY if kind == 'accessibility' else ('none' if kind == 'weighted_insufficiency' else matplotlib.colormaps[cmap](0.)),
                          edgecolor='#747b83', hatch='///', label=hatch_label)]
-        if a.inhabited_only:
+        if a.inhabited_only or kind == 'weighted_insufficiency':
             handles.append(Patch(facecolor='#f3f3f3', edgecolor='#dddddd', label='No residents (masked)'))
         if kind == 'sufficiency':
             handles += [Patch(facecolor=matplotlib.colormaps[cmap](.15), label='Below threshold'),
@@ -213,7 +245,7 @@ def maps(a, grid, summary, threshold, roads, municipalities):
             combined = len(modes) > 1
             fig, axes = plt.subplots(1,len(modes), figsize=(15.2,6.6) if combined else (8.5,7.0), squeeze=False)
             axes = axes.ravel()
-            fig.subplots_adjust(left=.035,right=.965,top=.81,bottom=.22,wspace=.07)
+            fig.subplots_adjust(left=.035,right=.965,top=.81,bottom=.27 if kind == 'weighted_insufficiency' else .22,wspace=.07)
             fig.suptitle(title, y=.96, fontsize=18, fontweight='bold')
             fig.text(.5,.905, f'Locarno study area  |  20-minute cutoff  |  Threshold: {threshold:,.0f} jobs', ha='center', fontsize=11, color='#475569')
             for ax, mode in zip(axes,modes):
@@ -221,7 +253,13 @@ def maps(a, grid, summary, threshold, roads, municipalities):
                 if kind == 'sufficiency':
                     pct = summary.set_index('mode').loc[mode,'pct_population_sufficient']
                     ax.text(.5,-.025,f'{pct:.1f}% of residents meet the threshold',transform=ax.transAxes, ha='center',va='top',fontsize=10)
-            cax = fig.add_axes([.19,.125,.62,.028])
+                elif kind == 'weighted_insufficiency':
+                    row = summary.set_index('mode').loc[mode]
+                    ax.text(.5,-.025,
+                            f'Mode contribution: {100*row.objective_contribution:.2f} pp to J\n'
+                            f'{100-row.pct_population_sufficient:.1f}% of residents below threshold',
+                            transform=ax.transAxes, ha='center',va='top',fontsize=10)
+            cax = fig.add_axes([.19,.115,.62,.028])
             cb = fig.colorbar(ScalarMappable(norm=norm,cmap=cmap),cax=cax,orientation='horizontal',format=formatter)
             if kind == 'sufficiency':
                 cb.set_ticks([-threshold,-threshold/2,0,max_surplus/2,max_surplus])
@@ -274,6 +312,64 @@ def distributions(a, grid, mean_car, threshold):
     save(fig,a.output,'baseline_car_distribution')
 
 
+def weighted_distributions(a, grid, mean_car, threshold):
+    """Distribute accessibility across residents, not across land area."""
+    inhabited = grid.loc[grid['population'] > 0].copy()
+    jobs = inhabited['car_jobs'].to_numpy(float)
+    pop = inhabited['population'].to_numpy(float)
+    attached = inhabited['car_attached'].to_numpy(bool)
+    total = pop.sum()
+    below = pop[jobs < threshold].sum()
+    detached = pop[~attached].sum()
+    order = np.argsort(jobs, kind='stable')
+    values = jobs[order]
+    widths = 100. * pop[order] / total
+    right = np.cumsum(widths)
+    left = np.r_[0., right[:-1]]
+    fig,ax = plt.subplots(figsize=(11,5.5),layout='constrained')
+    ax.bar(left, values, width=widths, align='edge',
+           color=np.where(values >= threshold,BLUE,RED), linewidth=0)
+    ax.axhline(threshold,color='#202a34',lw=1.6,ls='--',label=f'Sufficiency threshold ({threshold:,.0f} jobs)')
+    ax.axhline(mean_car,color='#75818c',lw=1.2,ls=':',label=f'Resident-weighted baseline car mean ({mean_car:,.0f})')
+    ax.set(xlim=(0,100),ylim=(0,max(jobs.max(),mean_car)*1.12),
+           xlabel='Cumulative share of residents, ordered by car accessibility (%)',
+           ylabel='Jobs reachable within 20 minutes')
+    ax.set_title('Baseline car accessibility across residents',loc='left',fontweight='bold',fontsize=17)
+    ax.text(.01,.97,f'{below:,.0f} residents below threshold ({100*below/total:.1f}%)',transform=ax.transAxes,va='top',fontsize=10)
+    # Mark zero-access residents on the baseline, including unattached origins.
+    ax.text(.99,.025,f'Unattached: {100*detached/total:.1f}% of residents (zero effective jobs)',
+            transform=ax.transAxes,ha='right',va='bottom',fontsize=9,color='#475569')
+    ax.yaxis.set_major_formatter(FMT)
+    ax.legend(handles=[Patch(color=RED,label='Below threshold'),Patch(color=BLUE,label='At or above threshold'),*ax.get_legend_handles_labels()[0]],loc='upper left',bbox_to_anchor=(0,.90),frameon=False,fontsize=9)
+    ax.grid(axis='y',alpha=.18); ax.set_axisbelow(True); ax.spines[['right','top']].set_visible(False)
+    save(fig,a.output,'baseline_car_ranked_population_weighted')
+
+    # Use equal-width bins and stack below/above-threshold residents separately
+    # when the threshold falls inside a bin. All unattached residents are at zero.
+    upper = max(float(jobs.max()),mean_car,threshold+1)
+    edges = np.linspace(0,upper,25)
+    groups = [(attached & (jobs < threshold),RED,'Below threshold (attached)'),
+              (attached & (jobs >= threshold),BLUE,'At or above threshold'),
+              (~attached,GREY,'Unattached (zero effective jobs)')]
+    fig,ax = plt.subplots(figsize=(10,5.3),layout='constrained')
+    bottom = np.zeros(len(edges)-1)
+    for mask,color,label in groups:
+        counts,_ = np.histogram(jobs[mask],bins=edges,weights=pop[mask])
+        ax.bar(edges[:-1],counts,bottom=bottom,width=np.diff(edges),align='edge',
+               color=color,edgecolor='white',linewidth=.5,label=label)
+        bottom += counts
+    if not np.isclose(bottom.sum(),total):
+        raise ValueError('Population histogram does not include all residents')
+    ax.axvline(threshold,color='#202a34',lw=1.6,ls='--',label=f'Threshold: {threshold:,.0f} jobs')
+    ax.axvline(mean_car,color='#75818c',lw=1.2,ls=':',label=f'Resident-weighted mean: {mean_car:,.0f}')
+    ax.set(xlim=(0,upper*1.02),xlabel='Jobs reachable within 20 minutes',ylabel='Number of residents')
+    ax.xaxis.set_major_formatter(FMT); ax.yaxis.set_major_formatter(FMT)
+    ax.set_title('Population-weighted distribution of baseline car accessibility',loc='left',fontweight='bold',fontsize=15)
+    ax.legend(frameon=False,fontsize=9)
+    ax.grid(axis='y',alpha=.18); ax.set_axisbelow(True); ax.spines[['right','top']].set_visible(False)
+    save(fig,a.output,'baseline_car_distribution_population_weighted')
+
+
 def main():
     a = args()
     plt.rcParams.update({'font.family':'DejaVu Sans','font.size':10,'axes.labelcolor':'#263238','svg.fonttype':'none','hatch.linewidth':.45})
@@ -288,11 +384,14 @@ def main():
     a.output.mkdir(parents=True,exist_ok=True)
     maps(a,grid,summary,threshold,roads,municipalities)
     distributions(a,grid,mean_car,threshold)
+    weighted_distributions(a,grid,mean_car,threshold)
     summary.to_csv(a.output/'baseline_summary.csv',index=False)
     # Optional QGIS use: exact original clipped hexagons and joined map values.
     grid.to_file(a.output/'baseline_accessibility.gpkg',layer='baseline_accessibility',driver='GPKG',index=False)
     print(f'\nResident-weighted baseline car mean: {mean_car:,.2f} jobs')
     print(f'Sufficiency threshold: {threshold:,.2f} jobs')
+    print(f'Overall insufficiency (Eq. 14): {summary.overall_objective.iloc[0]:.10f}')
+    print(f'Overall fitness (1 - J): {summary.overall_fitness.iloc[0]:.10f}')
     print(summary[['mode','n_hexagons','n_unattached','pct_population_sufficient','mode_score']].to_string(index=False))
     print(f'\nOutput: {a.output.resolve()}')
 
