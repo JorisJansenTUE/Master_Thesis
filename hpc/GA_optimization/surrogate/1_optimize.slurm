@@ -1,0 +1,27 @@
+#!/bin/bash -l
+#SBATCH --job-name=ga-tt-v3
+#SBATCH --partition=mech-cst-mov.cpu.q
+#SBATCH --nodes=1
+#SBATCH --ntasks=1
+#SBATCH --cpus-per-task=32
+#SBATCH --mem=64G
+#SBATCH --time=24:00:00
+#SBATCH --output=slurm_logs/ga-tt-v3_%j.out
+#SBATCH --error=slurm_logs/ga-tt-v3_%j.err
+set -Eeuo pipefail
+source "$SLURM_SUBMIT_DIR/hpc/GA_optimization/surrogate/config.sh"
+module purge
+module load Umbrella/2024
+module load Python/3.11.3-GCCcore-12.3.0
+cd "$HPC_REPO"
+(( WORKERS * THREADS_PER_WORKER < SLURM_CPUS_PER_TASK )) || { echo 'Reserve at least one CPU for controller'; exit 1; }
+mkdir -p "$SURROGATE_DATASET"
+exec 9>"$SURROGATE_DATASET/.surrogate_controller.lock"
+flock -n 9 || { echo 'Another controller is running'; exit 1; }
+# Test module isolation before spending time preparing candidates.
+"$JAVA_WRAPPER" -version
+"$GNN_PYTHON" -c 'import torch, shapely; import optimization.surrogate.evaluation'
+ARGS=(--dataset "$SURROGATE_DATASET" --baseline "$HISTORICAL_BASELINE" --reference "$REFERENCE_FILE" --spatial-dir "$SPATIAL_DIR" --gnn-dir "$GNN_DATA" --checkpoint "$CHECKPOINT" --matsim-jar "$MATSIM_JAR" --java "$JAVA_WRAPPER" --budget "$GA_BUDGET_M" --population "$GA_POPULATION" --generations "$GA_GENERATIONS" --seed "$GA_SEED" --elites "$GA_ELITES" --immigrants "$GA_IMMIGRANTS" --workers "$WORKERS" --threads "$THREADS_PER_WORKER" --stop-margin-min "$GA_STOP_MARGIN_MIN")
+# Cold start by default; give explicit existing warm-start manifest to opt in.
+[[ -z "${SURROGATE_WARM_START:-}" ]] || ARGS+=(--warm-start "$SURROGATE_WARM_START")
+"$GNN_PYTHON" -u -m optimization.surrogate.run "${ARGS[@]}"

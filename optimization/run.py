@@ -21,6 +21,7 @@ import json
 import math
 import os
 import random
+from time import perf_counter
 from pathlib import Path
 
 from network_sampling.dataset.generate import DEFAULT_SETTINGS, load_baseline, sample
@@ -333,6 +334,7 @@ def _prepare_generation(
 
 def initialize(args: argparse.Namespace) -> None:
     dataset = args.dataset
+    backend = getattr(args, "evaluation_backend", "matsim")
     state_path = dataset / STATE_FILE
     if state_path.exists():
         raise FileExistsError(f"Existing optimisation state: {state_path}. Use 'status' or 'step'.")
@@ -367,7 +369,7 @@ def initialize(args: argparse.Namespace) -> None:
         if len(seeds) > args.population:
             raise ValueError("Warm-start seed count exceeds population; use smaller warm manifest for pilot")
         for seed in warm_payload['seeds']:
-            if seed['fitness'] is not None:
+            if seed['fitness'] is not None and backend == 'matsim':
                 current = warm._evaluate(Path(seed['source_path']), args.spatial_dir, args.reference, True)
                 if abs(current['fitness'] - float(seed['fitness'])) > 1e-8:
                     raise ValueError(f"Historical seed cache changed: {seed['scenario']}")
@@ -379,11 +381,14 @@ def initialize(args: argparse.Namespace) -> None:
     fingerprints = [configuration_hash(item) for item in population]
     archive = {}
     for item, key in zip(population, fingerprints):
-        score = historical.get(key)
+        historical_score = historical.get(key)
+        score = historical_score if backend == "matsim" else None
         if score is not None and not math.isfinite(score):
             raise ValueError("Non-finite historical fitness")
         archive[key] = _entry(item, source="historical" if score is not None else "ga",
                               created_generation=0, fitness=score)
+        if backend == "surrogate_tt" and historical_score is not None:
+            archive[key]["historical_matsim_fitness"] = historical_score
         if score is not None and warm_payload is not None:
             origin = next((seed.get("scenario") for seed in warm_payload["seeds"]
                            if seed["config_hash"] == key), None)
@@ -420,22 +425,29 @@ def initialize(args: argparse.Namespace) -> None:
         "archive": archive,
         "history": [],
     }
+    if backend == "surrogate_tt":
+        state["evaluation_backend"] = backend
+        state["evaluation_provenance"] = args.evaluation_provenance
+        state["surrogate_timings"] = {}
     # Use the same physical cost calculation as the GA; no routing changes.
     from network_sampling.sampling.random import intervention_length
     lengths = [intervention_length(item, base.index) for item in population]
     print(f"Initial intervention lengths (km): min={min(lengths)/1000:.2f}, mean={sum(lengths)/len(lengths)/1000:.2f}, max={max(lengths)/1000:.2f}", flush=True)
     needed = sum(archive[key]["fitness"] is None for key in fingerprints)
     print(f"Generation 0: {len(population)} individuals, {len(population)-needed} known, "
-          f"{needed} new MATSim evaluations")
+          f"{needed} new {backend} evaluations")
     if args.dry_run:
         print("DRY RUN: No scenario files or optimisation state written.")
         return
     check = state["preflight"]
+    prep_start = perf_counter()
     manifest = _prepare_generation(
         state, dataset, base,
         matsim_jar=Path(check["jar"]) if check["enabled"] else None,
         java=check["java"],
     )
+    if backend == "surrogate_tt":
+        state["surrogate_timings"]["0"] = {"preparation_s": perf_counter()-prep_start}
     _write(state_path, state)
     print(f"State: {state_path}\nSubmit manifest: {manifest}")
     print("No MATSim simulations were launched.")
@@ -471,6 +483,7 @@ def report(state: dict, dataset: Path) -> None:
     counts = _counts(state, dataset)
     known = [v["fitness"] for v in state["archive"].values()
              if v["fitness"] is not None and v["fitness"] >= 0]
+    print(f"Backend: {state.get('evaluation_backend', 'matsim')}")
     print(f"Generation {state['generation'] + 1}/{state['generations']} "
           f"({state['phase']}), total archived configurations: {len(state['archive'])}")
     print("  " + ", ".join(f"{k}={v}" for k, v in counts.items() if v))
@@ -640,6 +653,7 @@ def _write_best(dataset: Path, state: dict) -> Path:
     path = dataset / "optimization_best.json"
     _write(path, {
         "fitness": score, "config_hash": key, "fitness_version": FITNESS_VERSION,
+        "fitness_source": state.get("evaluation_backend", "matsim"),
         "source": item["source"], "scenario": item["scenario"],
         "historical_scenario": item.get("historical_scenario"),
         "historical_path": item.get("historical_path"),
@@ -699,7 +713,7 @@ def _write_history(dataset: Path, history: list[dict]) -> None:
     os.replace(tmp, path)
 
 
-def advance(args: argparse.Namespace) -> None:
+def advance(args: argparse.Namespace, *, surrogate_score=None) -> None:
     dataset = args.dataset
     state_path = dataset / STATE_FILE
     state = _json(state_path)
@@ -709,11 +723,18 @@ def advance(args: argparse.Namespace) -> None:
         raise ValueError("This checkpoint uses different GA operators. Start a new dataset/run.")
     if state["fitness_settings"] != _fitness_settings():
         raise ValueError("Current fitness settings differ from this optimisation run")
+    backend = state.get("evaluation_backend", "matsim")
+    if (backend == "surrogate_tt") != (surrogate_score is not None):
+        raise ValueError("Wrong evaluation backend for this checkpoint")
+    step_start = perf_counter()
     if state["phase"] == "complete":
         print("Optimisation already completed.")
         report(state, dataset)
         return
-    _score_current(state, dataset, penalize_failed=args.penalize_failed, workers=args.fitness_workers)
+    if surrogate_score is not None:
+        surrogate_score(state, dataset)
+    else:
+        _score_current(state, dataset, penalize_failed=args.penalize_failed, workers=args.fitness_workers)
     counts = _counts(state, dataset)
     if counts["scored"] != state["population_size"]:
         report(state, dataset)
@@ -760,6 +781,10 @@ def advance(args: argparse.Namespace) -> None:
             for key in state["population"]
         ),
     }
+    if backend == "surrogate_tt":
+        summary["new_simulations"] = 0
+        timing = state["surrogate_timings"].setdefault(str(state["generation"]), {})
+        timing["scored_step_s"] = timing.get("scored_step_s", 0) + perf_counter()-step_start
     if not any(item["generation"] == state["generation"] for item in state["history"]):
         state["history"].append(summary)
     _write_history(dataset, state["history"])
@@ -788,6 +813,7 @@ def advance(args: argparse.Namespace) -> None:
     base_settings = {**DEFAULT_SETTINGS, "budget_m": state["budget_m"]}
     base = load_baseline(baseline / "network.xml.gz",
                          baseline / "transit_schedule.xml.gz", base_settings)
+    operator_start = perf_counter()
     diag, provenance = {}, {}
     next_population = _offspring(state, base, diagnostics=diag, provenance=provenance)
     next_state = json.loads(json.dumps(state))  # simple independent JSON snapshot
@@ -800,16 +826,21 @@ def advance(args: argparse.Namespace) -> None:
                 ancestry=provenance.get(key),
             )
     next_state.setdefault("operator_stats", {})[str(next_state["generation"])] = diag
+    if backend == "surrogate_tt":
+        next_state["surrogate_timings"][str(state["generation"])]["operator_s"] = perf_counter()-operator_start
+    prep_start = perf_counter()
     check = next_state["preflight"]
     manifest = _prepare_generation(
         next_state, dataset, base, parent_keys=state["population"],
         matsim_jar=Path(check["jar"]) if check["enabled"] else None,
         java=check["java"],
     )
+    if backend == "surrogate_tt":
+        next_state["surrogate_timings"][str(next_state["generation"])] = {"preparation_s": perf_counter()-prep_start}
     _write(state_path, next_state)
     print(f"Prepared generation {next_state['generation']} with "
           f"{sum(next_state['archive'][k]['fitness'] is None for k in next_state['population'])} "
-          f"new simulations.")
+          f"new {backend} evaluations.")
     print("Submit:", manifest)
 
 

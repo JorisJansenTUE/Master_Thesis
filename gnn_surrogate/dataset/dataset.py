@@ -53,14 +53,10 @@ def load_splits(path: Path) -> dict[str, list[str]]:
     return splits
 
 
-class ScenarioDataset(Dataset):
-    """Shared graph; each scenario loads [N,9] dynamics, [N,1] target + mask."""
+class FixedGraphInputs:
+    """The training-time fixed tensors, without any scenario/target files."""
 
-    def __init__(self, graph_dir: Path, inputs_dir: Path,
-                 dynamic_root: Path, target_root: Path,
-                 scenario_ids: Sequence[str] | None = None) -> None:
-        self.dynamic_root = Path(dynamic_root)
-        self.target_root = Path(target_root)
+    def __init__(self, graph_dir: Path, inputs_dir: Path) -> None:
         graph_dir, inputs_dir = Path(graph_dir), Path(inputs_dir)
         self.input_metadata = _read_json(inputs_dir / "input_metadata.json")
         with np.load(inputs_dir / "fixed_inputs.npz", allow_pickle=False) as file:
@@ -96,6 +92,18 @@ class ScenarioDataset(Dataset):
         }
         self.n_nodes = n
         self.target_channels = list(CHANNELS)
+        self.static_feature_names = self.input_metadata["static_feature_names"]
+
+
+class ScenarioDataset(FixedGraphInputs, Dataset):
+    """Shared graph; each scenario loads [N,9] dynamics, [N,1] target + mask."""
+
+    def __init__(self, graph_dir: Path, inputs_dir: Path,
+                 dynamic_root: Path, target_root: Path,
+                 scenario_ids: Sequence[str] | None = None) -> None:
+        super().__init__(graph_dir, inputs_dir)
+        self.dynamic_root = Path(dynamic_root)
+        self.target_root = Path(target_root)
         if scenario_ids is None:
             self.scenario_ids = discover_scenarios(self.dynamic_root, self.target_root)
         else:

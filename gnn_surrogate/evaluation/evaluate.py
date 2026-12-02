@@ -254,6 +254,13 @@ def _init_eval_worker(gnn_dir: str, checkpoint: str, scenario_ids: list[str],
     root = Path(gnn_dir)
     data = ScenarioDataset(root / 'gnn_static', root / 'gnn_inputs',
                            root / 'dynamic', root / 'targets', scenario_ids)
+    _EVAL_WORKER = load_model_inputs(root, checkpoint, data, device_name)
+    _EVAL_WORKER.update(output=Path(output), plots=plots,
+                        save_predictions=save_predictions, max_scatter=max_scatter)
+
+
+def load_model_inputs(root: Path, checkpoint, data, device_name="cpu") -> dict:
+    """Load the same frozen model and fixed tensors for either evaluation path."""
     with np.load(root / 'gnn_static' / 'baseline_tt.npz', allow_pickle=False) as cache:
         baseline_ff = cache['baseline_freeflow_s']
         if int(cache['hour']) != data.hour:
@@ -268,15 +275,22 @@ def _init_eval_worker(gnn_dir: str, checkpoint: str, scenario_ids: list[str],
     model = GNNTransformer(**ckpt['model_kwargs']).to(device)
     model.load_state_dict(ckpt['model_state'])
     model.eval()
-    _EVAL_WORKER = {
+    return {
         'data': data, 'model': model, 'device': device,
         'fixed_device': {k: v.to(device) for k, v in data.fixed.items()},
         'baseline_tt': data.fixed['baseline_tt_s'].numpy(),
         'baseline_ff': baseline_ff,
-        'output': Path(output), 'plots': plots,
-        'save_predictions': save_predictions,
-        'max_scatter': max_scatter,
     }
+
+
+
+def predict_delay(state: dict, dynamic: torch.Tensor) -> np.ndarray:
+    """The forward pass shared by retrospective and target-free inference."""
+    fixed = state['fixed_device']
+    with torch.inference_mode():
+        pred = state['model'](fixed['x_static'], dynamic.to(state['device']),
+                              fixed['x_baseline'], fixed['edge_index'])
+    return pred.cpu().numpy()
 
 
 def _process_eval_index(index: int) -> str:
@@ -289,13 +303,9 @@ def _process_eval_index(index: int) -> str:
     dynamic = item['x_dynamic']
     truth = item['y_delta']
     valid = item['valid_mask'].numpy()
-    with torch.inference_mode():
-        pred = state['model'](state['fixed_device']['x_static'], dynamic.to(device),
-                              state['fixed_device']['x_baseline'],
-                              state['fixed_device']['edge_index'])
-    if pred.shape != truth.shape or truth.shape != valid.shape:
+    pred_array = predict_delay(state, dynamic)
+    if pred_array.shape != tuple(truth.shape) or truth.shape != valid.shape:
         raise ValueError(f'Shape mismatch in {sid}')
-    pred_array = pred.cpu().numpy()
     truth_array = truth.numpy()
     reconstruction = reconstruct_road_travel_times(
         state['baseline_tt'], state['baseline_ff'], dynamic.numpy(),

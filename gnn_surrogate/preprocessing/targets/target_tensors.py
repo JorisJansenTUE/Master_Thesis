@@ -38,11 +38,9 @@ def _read_network_modes(path: Path) -> dict[str, tuple[set[str], str, str]]:
     return links
 
 
-def _eligible_links(nodes: pd.DataFrame, scenario: Path, hour: int) -> pd.DataFrame:
-    """Return car-accessible MATSim road links aligned to fixed node IDs."""
+def mapped_car_links(nodes: pd.DataFrame, scenario: Path) -> pd.DataFrame:
+    """Return car-accessible network links aligned to fixed node IDs, without targets."""
     _check_node_order(nodes)
-    if not 0 <= hour <= 23:
-        raise ValueError("hour must be in 0..23")
     mapping = pd.read_csv(scenario / "link_mapping.csv.gz", dtype={
         "link_id": str, "segment_id": str, "from_node": str,
         "to_node": str, "baseline_link_id": str, "link_kind": str,
@@ -76,6 +74,8 @@ def _eligible_links(nodes: pd.DataFrame, scenario: Path, hour: int) -> pd.DataFr
             raise ValueError(f"Link direction mismatch: {row.link_id}")
         # Match the road eligibility mask derived from model features.
         if "car" in modes and not row.link_id.endswith("_spec"):
+            if baseline_ids.get(row.link_id) != int(row.node_id):
+                raise ValueError(f"General road link lacks matching baseline: {row.link_id}")
             selected.append((row.link_id, int(row.node_id)))
     result = pd.DataFrame(selected, columns=["link_id", "node_id"])
     if result.empty:
@@ -83,6 +83,14 @@ def _eligible_links(nodes: pd.DataFrame, scenario: Path, hour: int) -> pd.DataFr
     if result.duplicated("node_id").any():
         raise ValueError("Multiple car links map to one fixed graph node")
 
+    return result
+
+
+def _eligible_links(nodes: pd.DataFrame, scenario: Path, hour: int) -> pd.DataFrame:
+    """Join the mapped car links to observed linkstats for retrospective evaluation."""
+    if not 0 <= hour <= 23:
+        raise ValueError("hour must be in 0..23")
+    result = mapped_car_links(nodes, scenario)
     col = f"TRAVELTIME{hour}-{hour+1}avg"
     stats = pd.read_csv(scenario / "targets" / "linkstats.txt.gz", sep="\t",
                         usecols=["LINK", "LENGTH", "FREESPEED", col], dtype={"LINK": str})

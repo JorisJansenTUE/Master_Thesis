@@ -186,6 +186,8 @@ def main() -> None:
     log(f"Starting/restarting GA, SLURM walltime={job_walltime_s / 3600:g}h; "
         f"submitting until ~{args.stop_margin_min} min before walltime")
 
+    if state_path.is_file() and read_json(state_path).get("evaluation_backend", "matsim") != "matsim":
+        raise ValueError("Surrogate checkpoint cannot be run by the MATSim controller")
     if not state_path.is_file():
         init = init_command(args)
         if args.dry_run:
@@ -206,6 +208,8 @@ def main() -> None:
 
     while True:
         state = read_json(state_path)
+        if state.get("evaluation_backend", "matsim") != "matsim":
+            raise ValueError("Surrogate checkpoint cannot be run by the MATSim controller")
         from optimization.run import FITNESS_VERSION, OPERATOR_VERSION, _fitness_settings
         if state.get("fitness_version") != FITNESS_VERSION or state.get("operator_version") != OPERATOR_VERSION or state.get("fitness_settings") != _fitness_settings():
             raise ValueError("Incompatible GA checkpoint; do not reuse an old output directory")

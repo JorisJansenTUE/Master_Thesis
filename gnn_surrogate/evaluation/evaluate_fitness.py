@@ -49,7 +49,7 @@ from accessibility.calculations.evaluate import calculate_accessibility
 from accessibility.calculations.sufficiency import SufficiencyReference, assess_sufficiency
 from accessibility.inputs.links.linkstats import LinkTravelTimes
 from accessibility.inputs.links.network import _load_matsim_network
-from gnn_surrogate.preprocessing.targets.target_tensors import _eligible_links
+from gnn_surrogate.preprocessing.targets.target_tensors import _eligible_links, mapped_car_links
 from optimization.fitness import (
     _baseline_mask_path, _load_or_create_baseline_mask, evaluate_scenario,
     score_sufficiency, FITNESS_VERSION,
@@ -153,9 +153,9 @@ def _network_free_flow(link) -> float:
 
 def _paired_times(
     scenario_dir: Path, nodes: pd.DataFrame, prediction: dict,
-    actual: LinkTravelTimes, *, floor: str,
+    actual: LinkTravelTimes | None, *, floor: str, hour_start: int = 8,
     strict_tolerance_s: float = 0.05,
-) -> tuple[LinkTravelTimes, LinkTravelTimes, dict]:
+) -> tuple[LinkTravelTimes | None, LinkTravelTimes, dict]:
     """Build full-network times for reference and prediction without PT leakage.
 
     MATSim branch: observed car TT + scenario-network non-car free flow.
@@ -163,28 +163,32 @@ def _paired_times(
 
     The GNN target masks, car link IDs and observed target values must match
     the original saved test data; no intervention network is reconstructed.
+    With actual=None, only the prediction branch is built, using network
+    free-flow times for the car floor as well. No observed scenario files are read.
     """
     n = len(nodes)
     mask = np.asarray(prediction["valid_mask"])
     predicted = np.asarray(prediction["predicted_tt_s"], dtype=np.float64)
-    actual_saved = np.asarray(prediction["actual_tt_s"], dtype=np.float64)
-    if (mask.shape != (n, 1) or predicted.shape != mask.shape
-            or actual_saved.shape != mask.shape or mask.dtype != np.bool_):
+    if mask.shape != (n, 1) or predicted.shape != mask.shape or mask.dtype != np.bool_:
         raise ValueError("Incompatible prediction arrays or graph node count")
-    if not np.isfinite(predicted[mask]).all() or not np.isfinite(actual_saved[mask]).all():
-        raise ValueError("Nonfinite GNN/actual times on eligible road links")
-
-    eligible = _eligible_links(nodes, scenario_dir, hour=actual.hour_start)
+    if not np.isfinite(predicted[mask]).all():
+        raise ValueError("Nonfinite GNN times on eligible road links")
+    eligible = (mapped_car_links(nodes, scenario_dir) if actual is None else
+                _eligible_links(nodes, scenario_dir, hour=actual.hour_start))
     ids = eligible["node_id"].to_numpy(dtype=np.int64)
     expected = np.zeros(n, dtype=bool)
     expected[ids] = True
     if not np.array_equal(mask[:, 0], expected):
-        raise ValueError("Saved prediction mask differs from scenario car-link mapping")
-    observed = eligible["tt_s"].to_numpy(dtype=np.float64)
-    if not np.allclose(actual_saved[ids, 0], observed,
-                       atol=strict_tolerance_s, rtol=1e-5):
-        delta = np.max(np.abs(actual_saved[ids, 0] - observed))
-        raise ValueError(f"MATSim linkstats / stored GNN actual_tt mismatch: max {delta:.6g}s")
+        raise ValueError("Prediction mask differs from scenario car-link mapping")
+    if actual is not None:
+        actual_saved = np.asarray(prediction["actual_tt_s"], dtype=np.float64)
+        if actual_saved.shape != mask.shape or not np.isfinite(actual_saved[mask]).all():
+            raise ValueError("Invalid saved actual times")
+        observed = eligible["tt_s"].to_numpy(dtype=np.float64)
+        if not np.allclose(actual_saved[ids, 0], observed,
+                           atol=strict_tolerance_s, rtol=1e-5):
+            delta = np.max(np.abs(actual_saved[ids, 0] - observed))
+            raise ValueError(f"MATSim linkstats / stored GNN actual_tt mismatch: max {delta:.6g}s")
 
     raw = _load_matsim_network(scenario_dir / "network.xml.gz")
     car_link_set = set(eligible["link_id"].astype(str))
@@ -211,13 +215,16 @@ def _paired_times(
     for link in raw.links:
         lid = link.link_id
         if lid in car_link_set:
-            tt = actual.travel_times_s.get(lid)
-            ff = actual.free_flow_times_s.get(lid)
-            if (tt is None or not math.isfinite(tt) or tt <= 0
-                    or ff is None or not math.isfinite(ff) or ff <= 0):
-                raise ValueError(f"Missing positive observed/free-flow car TT: {lid}")
-            true_times[lid] = float(tt)
+            ff = (_network_free_flow(link) if actual is None else
+                  actual.free_flow_times_s.get(lid))
+            if ff is None or not math.isfinite(ff) or ff <= 0:
+                raise ValueError(f"Missing positive free-flow car TT: {lid}")
             full_freeflow[lid] = float(ff)
+            if actual is not None:
+                tt = actual.travel_times_s.get(lid)
+                if tt is None or not math.isfinite(tt) or tt <= 0:
+                    raise ValueError(f"Missing positive observed car TT: {lid}")
+                true_times[lid] = float(tt)
         else:
             ff = _network_free_flow(link)
             if lid.endswith("_spec") and ff <= 0:
@@ -252,15 +259,24 @@ def _paired_times(
             raise ValueError(f"Unknown prediction floor: {floor}")
         pred_times[lid] = tt
 
-    if set(true_times) != set(pred_times) or set(pred_times) != set(full_freeflow):
+    if (set(pred_times) != set(full_freeflow) or
+            (actual is not None and set(true_times) != set(pred_times))):
         raise AssertionError("Incomplete paired full-network travel times")
     # The supplied source may contain PT NaNs/zeros; our full travel times are
     # explicitly derived from network free flow for these links, so do not
     # propagate irrelevant linkstats-invalid flags into the routing inputs.
     both = dict(free_flow_times_s=full_freeflow,
                 invalid_travel_times={}, hourly_volumes={})
-    reference = replace(actual, travel_times_s=true_times, **both)
-    surrogate = replace(actual, travel_times_s=pred_times, **both)
+    if actual is None:
+        reference = None
+        surrogate = LinkTravelTimes(
+            source_path=scenario_dir / "network.xml.gz",
+            travel_time_column=f"TRAVELTIME{hour_start}-{hour_start+1}avg",
+            hour_start=hour_start, statistic="avg", averaged_iterations=None,
+            row_count=len(pred_times), travel_times_s=pred_times, **both)
+    else:
+        reference = replace(actual, travel_times_s=true_times, **both)
+        surrogate = replace(actual, travel_times_s=pred_times, **both)
     diagnostics = {
         "car_predicted_count": len(eligible),
         "raw_predicted_below_freeflow": below_freeflow,
