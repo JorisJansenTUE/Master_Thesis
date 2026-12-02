@@ -5,6 +5,8 @@ Reads existing scenario_fitness.csv and provenance only. No inference or routing
 """
 from pathlib import Path
 import argparse
+import gzip
+import hashlib
 import json
 import math
 import numpy as np
@@ -34,8 +36,48 @@ def args():
     return p.parse_args()
 
 
+# The independent test graph was gzip-compressed separately. Its raw file
+# hash can differ even when the CSV payload is identical to the training graph.
+DUAL_NODES = 'gnn_static/dual_nodes.csv.gz'
+
+
+def dual_nodes_payload(ranking_path, recorded_hash):
+    # <dataset>/runs/<tag>/<ranking>/scenario_fitness.csv
+    graph = ranking_path.parents[3] / DUAL_NODES
+    raw = graph.read_bytes()
+    if hashlib.sha256(raw).hexdigest() != recorded_hash:
+        raise ValueError(f'Graph changed since ranking was recorded: {graph}')
+    return gzip.decompress(raw)
+
+
+def compatible_provenance(left, right, left_path, right_path):
+    mismatches = []
+    for key in left:
+        if left[key] == right[key]:
+            continue
+        if key == 'fixed_files':
+            first, other = left[key], right[key]
+            for name in sorted(set(first) | set(other)):
+                h1, h2 = first.get(name), other.get(name)
+                if h1 == h2:
+                    continue
+                if name == DUAL_NODES and h1 is not None and h2 is not None:
+                    if dual_nodes_payload(left_path, h1) == dual_nodes_payload(right_path, h2):
+                        print('Verified: dual_nodes.csv.gz has identical decompressed content; '
+                              'different gzip hashes accepted.', flush=True)
+                        continue
+                mismatches.append((f'{key}.{name}', h1, h2))
+        else:
+            mismatches.append((key, left[key], right[key]))
+    if mismatches:
+        for name, first, other in mismatches:
+            print(f'{name}:\n  first: {first}\n  other: {other}', flush=True)
+        raise ValueError(f'Incompatible ranking provenance: {right_path}')
+
+
 def load(paths):
     frames, reference, seen = [], None, set()
+    reference_path = None
     keys = ('fitness_version', 'settings', 'truth_policy', 'floor',
             'checkpoint_sha256', 'reference_sha256', 'mask_sha256', 'fixed_files')
     for i, path in enumerate(paths):
@@ -44,9 +86,11 @@ def load(paths):
         signature = {k: config[k] for k in keys}
         if signature['fitness_version'] != 'trial08_statpop_multimodal_park0_low_v1' or signature['truth_policy'] != 'production' or signature['floor'] != 'freeflow':
             raise ValueError(f'Expected production Trial08 / free-flow floor: {path}')
-        if reference is not None and signature != reference:
-            raise ValueError(f'Incompatible ranking provenance: {path}')
-        reference = signature
+        if reference is not None:
+            compatible_provenance(reference, signature, reference_path, path)
+        if reference is None:
+            reference = signature
+            reference_path = path
         d = pd.read_csv(path, dtype={'scenario': str})
         if meta.get('pilot') or len(d) != int(meta['test_size']):
             raise ValueError(f'Incomplete ranking: {path}')
