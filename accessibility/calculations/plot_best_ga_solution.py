@@ -19,11 +19,8 @@ import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection
-from matplotlib.colors import LinearSegmentedColormap, TwoSlopeNorm
-from matplotlib.cm import ScalarMappable
 from matplotlib.lines import Line2D
-from matplotlib.patches import Patch
-from matplotlib.ticker import FuncFormatter
+from matplotlib.patches import Patch, Rectangle
 import numpy as np
 import pandas as pd
 from shapely.geometry import LineString
@@ -41,9 +38,6 @@ TYPES = {
     'destination_only': ('Destination-only street', '#d67a16'),
 }
 INK, MUTED = '#20303e', '#536575'
-EMPTY = '#e9edf0'
-CHANGE_CMAP = LinearSegmentedColormap.from_list('justice_change',
-    ['#9e3029', '#de806c', '#fbfaf6', '#76b7a3', '#006b54'], N=257)
 
 
 def arguments():
@@ -56,7 +50,9 @@ def arguments():
     p.add_argument('--origins', type=Path, default=BASE/'spatial_baseline/origins.gpkg')
     p.add_argument('--output', type=Path, default=BASE/'best_ga_solution_maps')
     p.add_argument('--municipalities', type=Path, help='Optional municipality polygon layer with CRS')
-    p.add_argument('--unweighted', action='store_true', help='Also plot the local squared insufficiency change (Eq. 13)')
+    p.add_argument('--unweighted', action='store_true', help='Accepted for compatibility; both weighted and local maps are now always generated')
+    p.add_argument('--zoom-bounds', nargs=4, type=float, metavar=('XMIN','YMIN','XMAX','YMAX'),
+                   help='Optional manual detail-map extent in EPSG:2056 metres')
     p.add_argument('--exclude-warm-start', action='store_true', help='Select only candidates simulated within the specified GA runs')
     return p.parse_args()
 
@@ -163,21 +159,27 @@ def accessibility_changes(a, source, expected):
     for k in ('settings','spatial_sha256'):
         if bf['provenance'][k] != sf['provenance'][k]:
             raise ValueError(f'Baseline and scenario differ in {k}')
-    original_hashes = read_json(
-        a.baseline/'scenario.json'
-    )['baseline_hashes']
-
+    # Match optimization/warm_start.py: historical candidates may reference
+    # the original source files, whereas GA candidates reference the prepared
+    # baseline network and schedule directly.
+    mask = read_json(a.reference.with_name(a.reference.stem+'_attachments.json'))
+    if mask['baseline_scenario_sha256'] != bf['provenance']['scenario_sha256']:
+        raise ValueError('Baseline inputs differ from the fixed Trial08 reference')
+    original_hashes = read_json(a.baseline/'scenario.json')['baseline_hashes']
     completed_hashes = {
         'network': sha(a.baseline/'network.xml.gz'),
         'schedule': sha(a.baseline/'transit_schedule.xml.gz'),
     }
-
-    candidate_hashes = read_json(
-        source/'scenario.json'
-    )['baseline_hashes']
-
+    candidate_hashes = read_json(source/'scenario.json')['baseline_hashes']
     if candidate_hashes not in (original_hashes, completed_hashes):
-        raise ValueError('Scenario and baseline network provenance mismatch')
+        raise ValueError(
+            'Scenario and baseline network provenance mismatch\n'
+            f'Original baseline hashes: {original_hashes}\n'
+            f'Prepared baseline hashes: {completed_hashes}\n'
+            f'Candidate baseline hashes: {candidate_hashes}'
+        )
+    print('Baseline provenance verified: '+
+          ('prepared baseline files' if candidate_hashes == completed_hashes else 'original baseline source files'))
     grid = gpd.read_file(a.origins, layer='origins').to_crs('EPSG:2056')[['hex_id','geometry']].copy()
     grid['hex_id'] = grid['hex_id'].astype(str)
     if grid['hex_id'].duplicated().any() or grid.geometry.isna().any() or grid.geometry.is_empty.any():
@@ -273,94 +275,225 @@ def boundary(grid, path):
     return shapes if not shapes.empty else None
 
 
-def map_frame(ax, grid, municipalities):
-    if municipalities is not None:
-        municipalities.boundary.plot(ax=ax, color='#7d8992', linewidth=.75, linestyle=':', zorder=5)
-    x0,y0,x1,y1 = grid.total_bounds
+def study_area(grid):
+    geom = grid.geometry
+    return geom.union_all() if hasattr(geom, 'union_all') else geom.unary_union
+
+
+def padded_bounds(bounds, fraction=.035):
+    x0, y0, x1, y1 = map(float, bounds)
+    dx, dy = x1-x0, y1-y0
+    return (x0-fraction*dx, y0-fraction*dy, x1+fraction*dx, y1+fraction*dy)
+
+
+def map_frame(ax, bounds, *, north=False):
+    """Fixed metric extent; decorations stay inside the axes."""
+    x0,y0,x1,y1 = bounds
     dx,dy = x1-x0,y1-y0
-    ax.set(xlim=(x0-.035*dx,x1+.035*dx),ylim=(y0-.055*dy,y1+.045*dy),aspect='equal')
+    ax.set(xlim=(x0,x1),ylim=(y0,y1),aspect='equal')
     ax.set_axis_off()
-    length = 2000 if dx>=8000 else 1000 if dx>=4000 else 500
-    sx,sy=x0+.02*dx,y0-.026*dy
-    ax.plot([sx,sx+length],[sy,sy],color=INK,lw=2,solid_capstyle='butt',zorder=8)
-    ax.text(sx+length/2,sy+.015*dy,f'{length/1000:g} km',ha='center',va='bottom',fontsize=9,color=INK)
-    ax.annotate('N',xy=(.965,.94),xytext=(.965,.83),xycoords='axes fraction',
-                ha='center',va='center',fontsize=10,color=INK,
-                arrowprops=dict(arrowstyle='-|>',color=INK,lw=1.1))
+    length = max((v for v in (100,200,500,1000,2000,5000) if v <= .19*dx), default=100)
+    sx,sy=x0+.035*dx,y0+.045*dy
+    ax.plot([sx,sx+length],[sy,sy],color=INK,lw=2,solid_capstyle='butt',zorder=10)
+    ax.text(sx+length/2,sy+.015*dy,f'{length/1000:g} km' if length>=1000 else f'{length} m',
+            ha='center',va='bottom',fontsize=9,color=INK,zorder=11,
+            bbox=dict(facecolor='white',edgecolor='none',alpha=.85,pad=1))
+    if north:
+        ax.annotate('N',xy=(.965,.95),xytext=(.965,.86),xycoords='axes fraction',
+                    ha='center',va='center',fontsize=9,color=INK,zorder=11,
+                    arrowprops=dict(arrowstyle='-|>',color=INK,lw=1.1))
 
 
 def save(fig, out, stem):
+    # Preserve the designed aspect ratio and avoid unpredictable tight crops.
     for ext in ('png','svg'):
-        fig.savefig(out/f'{stem}.{ext}',dpi=300,facecolor='white',bbox_inches='tight',pad_inches=.18)
+        fig.savefig(out/f'{stem}.{ext}',dpi=300,facecolor='white')
     plt.close(fig)
     print(f'Saved {stem}.png / .svg')
 
 
-def change_map(a, grid, streets, muni, stats, threshold, bf, sf, weighted=True):
-    suffix = 'improvement_pp' if weighted else 'local_improvement'
-    inhabited = grid.loc[grid['population']>0]
-    # Symmetric, common limits: same numeric change = same colour for all modes.
-    bound = max(float(inhabited[f'{m}_{suffix}'].abs().max()) for m in MODES)
-    bound = bound if bound>0 else 1.
-    norm = TwoSlopeNorm(vmin=-bound,vcenter=0,vmax=bound)
-    fig,axes = plt.subplots(1,3,figsize=(17,7.0))
-    fig.subplots_adjust(left=.025,right=.975,top=.79,bottom=.29,wspace=.065)
-    title = 'Where accessibility insufficiency improves' if weighted else 'Change in local accessibility insufficiency'
-    fig.suptitle(title,fontsize=23,fontweight='bold',color=INK,y=.97)
-    gain = 100*(sf['fitness']-bf['fitness'])
-    fig.text(.5,.91,f'Best verified 50 km GA candidate  |  20-minute job access  |  Threshold: {threshold:,.0f} jobs',ha='center',fontsize=12,color=MUTED)
-    if weighted:
-        fig.text(.5,.862,f'Overall insufficiency: {100*(1-bf["fitness"]):.2f}% → {100*(1-sf["fitness"]):.2f}%    |    Net improvement: {gain:+.3f} percentage points',ha='center',fontsize=12,fontweight='semibold',color=INK)
+# Colour-blind-friendly, ordered magnitude classes. Zero and no residents
+# are deliberately distinct; even a small nonzero change gets a visible colour.
+CHANGE_COLORS = ['#9b410b','#da7621','#f5bc78','#f9f8f4','#9acde5','#3988bc','#174d80']
+NO_RESIDENTS = '#e0e5e9'
+
+
+def change_classes(grid, weighted):
+    """Pool all modes to select one set of magnitude breaks per figure.
+
+    Use median and 90th percentile of nonzero inhabited-cell magnitudes;
+    round to readable values. The open outer classes retain extreme changes.
+    Values are displayed in pp for both variants (100*delta u for local).
+    """
+    values = {}
+    pop = grid['population'].to_numpy(float)
+    magnitudes = []
+    for m in MODES:
+        local = grid[f'{m}_local_improvement'].to_numpy(float)
+        changed = (pop>0) & (np.abs(local)>1e-12)
+        v = grid[f'{m}_improvement_pp'].to_numpy(float).copy() if weighted else 100*local
+        v[~changed] = 0.
+        values[m] = v
+        magnitudes.extend(np.abs(v[changed]))
+    if magnitudes:
+        q1,q2=np.quantile(magnitudes,[.5,.9])
+        t1=float(f'{q1:.2g}')
+        t2=float(f'{q2:.2g}')
+        if t1<=0: t1=float(q2)/3
+        if t2<=t1: t2=2*t1
     else:
-        fig.text(.5,.862,'Local squared shortfall (Eq. 13), without population weighting',ha='center',fontsize=12,color=MUTED)
-    for ax,m in zip(axes,MODES):
-        grid.plot(ax=ax,color=EMPTY,edgecolor='white',linewidth=.3,zorder=1)
-        inhabited.plot(ax=ax,column=f'{m}_{suffix}',cmap=CHANGE_CMAP,norm=norm,edgecolor='white',linewidth=.3,zorder=2)
-        ax.add_collection(LineCollection([list(g.coords) for g in streets.geometry],colors='#536575',linewidths=.32,alpha=.27,zorder=3))
-        map_frame(ax,grid,muni)
-        ax.set_title(MODES[m],fontsize=17,fontweight='semibold',color=INK,pad=10)
-        row=stats.set_index('mode').loc[m]
+        t1,t2=(.001,.01) if weighted else (1.,5.)
+    return values,t1,t2
+
+
+def plot_change_cells(ax, grid, values, t1, t2, muni):
+    pop=grid['population'].to_numpy(float)
+    mag=np.abs(values)
+    severity=np.where(mag<=t1,1,np.where(mag<=t2,2,3))
+    classes=3+np.sign(values).astype(int)*severity
+    colors=np.array(CHANGE_COLORS,dtype=object)[classes]
+    colors[pop<=0]=NO_RESIDENTS
+    grid.plot(ax=ax,color=list(colors),edgecolor='white',linewidth=.32,zorder=2)
+    if muni is not None:
+        muni.boundary.plot(ax=ax,color='#75818a',linewidth=.6,linestyle=':',alpha=.8,zorder=4)
+    gpd.GeoSeries([study_area(grid)],crs=grid.crs).boundary.plot(
+        ax=ax,color='#b5c0c8',linewidth=.6,zorder=5)
+
+
+def change_map(a, grid, streets, muni, stats, threshold, bf, sf, weighted=True):
+    values,t1,t2=change_classes(grid,weighted)
+    print(f'{"Weighted" if weighted else "Local"} improvement class breaks (pp): {t1:g}, {t2:g}')
+    fig=plt.figure(figsize=(16,8),facecolor='white')
+    fig.text(.035,.945,'Where accessibility improves',fontsize=27,fontweight='bold',color=INK,va='top')
+    label='Population-weighted contribution to insufficiency' if weighted else 'Local accessibility insufficiency by neighbourhood'
+    fig.text(.037,.877,label+'  |  20 min',fontsize=13,color=MUTED,va='top')
+    j0,j1=1-bf['fitness'],1-sf['fitness']
+    relative=100*(j0-j1)/j0 if j0>0 else None
+    if relative is not None:
+        headline=f'{abs(relative):.1f}% '+('less insufficiency' if relative>=0 else 'more insufficiency')
+    else:
+        headline=f'{100*(j0-j1):+.2f} pp reduction'
+    fig.text(.965,.945,headline,ha='right',va='top',fontsize=23,fontweight='bold',
+             color='#174d80' if j1<=j0 else '#9b410b')
+    fig.text(.965,.877,f'Overall weighted insufficiency: {100*j0:.2f}% → {100*j1:.2f}%',ha='right',va='top',fontsize=13,color=MUTED)
+    bounds=padded_bounds(grid.total_bounds,.035)
+    indexed=stats.set_index('mode')
+    for i,m in enumerate(MODES):
+        left=.025+i*.325
+        center=left+.15
+        fig.text(center,.775,MODES[m],ha='center',fontsize=19,fontweight='bold',color=INK)
+        ax=fig.add_axes([left,.31,.30,.445])
+        plot_change_cells(ax,grid,values[m],t1,t2,muni)
+        map_frame(ax,bounds,north=(i==2))
+        row=indexed.loc[m]
+        fig.text(center,.287,f'{row.baseline_sufficient_pct:.1f}% → {row.scenario_sufficient_pct:.1f}%',
+                 ha='center',fontsize=19,fontweight='bold',color=INK)
+        fig.text(center,.249,f'Residents reaching ≥ {threshold:,.0f} jobs',ha='center',fontsize=10.5,color=MUTED)
         if weighted:
-            ax.text(.5,-.05,f'Net contribution: {row.objective_reduction_pp:+.3f} pp',transform=ax.transAxes,ha='center',va='top',fontsize=12,fontweight='semibold',color=INK)
-        ax.text(.5,-.14,f'Residents meeting threshold: {row.baseline_sufficient_pct:.1f}% → {row.scenario_sufficient_pct:.1f}%',transform=ax.transAxes,ha='center',va='top',fontsize=10.5,color=MUTED)
-    cax=fig.add_axes([.29,.125,.42,.026])
-    cb=fig.colorbar(ScalarMappable(norm=norm,cmap=CHANGE_CMAP),cax=cax,orientation='horizontal')
-    cb.set_ticks([-bound,-bound/2,0,bound/2,bound])
-    cb.ax.xaxis.set_major_formatter(FuncFormatter(lambda x,_: '0' if abs(x)<1e-15 else f'{x:+.3g}'))
-    cb.outline.set_visible(False)
-    cb.ax.tick_params(labelsize=10,length=0)
-    fig.text(.275,.138,'Worsened',ha='right',va='center',fontsize=11,color='#9e3029',fontweight='bold')
-    fig.text(.725,.138,'Improved',ha='left',va='center',fontsize=11,color='#006b54',fontweight='bold')
-    cb.set_label('Change in contribution to overall insufficiency (percentage points)' if weighted else 'Reduction in local squared relative shortfall',fontsize=11,color=INK)
-    handles=[Patch(facecolor=EMPTY,edgecolor='#d4dade',label='No residents'),Patch(facecolor='#fbfaf6',edgecolor='#d4dade',label='No change')]
-    if muni is not None: handles.append(Line2D([0],[0],color='#7d8992',linestyle=':',label='Municipality boundary'))
-    fig.legend(handles=handles,loc='lower center',bbox_to_anchor=(.5,.025),ncol=len(handles),frameon=False,fontsize=10)
+            fig.text(center,.215,f'{row.objective_reduction_pp:+.3f} pp contribution to improvement',
+                     ha='center',fontsize=11,color=MUTED)
+        else:
+            fig.text(center,.215,f'{row.residents_in_improved_cells:,.0f} residents in improved areas',
+                     ha='center',fontsize=11,color=MUTED)
+    # Compact, explicitly labelled discrete legend (open-ended extremes).
+    fig.text(.5,.163,('Reduction in contribution to overall insufficiency (pp)' if weighted
+             else 'Reduction in local squared insufficiency (percentage points)'),
+             ha='center',fontsize=11.5,color=INK,fontweight='medium')
+    def fmt(x): return f'{x:.2g}'
+    labels=[f'< −{fmt(t2)}',f'−{fmt(t2)} to −{fmt(t1)}',f'−{fmt(t1)} to <0',
+            'No change',f'>0 to +{fmt(t1)}',f'+{fmt(t1)} to +{fmt(t2)}',f'> +{fmt(t2)}']
+    # Nonzero classes exclude zero; thresholds at the inner edge go to the
+    # lower magnitude class. Legend describes the numeric intervals.
+    ax=fig.add_axes([.19,.092,.62,.045]); ax.set_xlim(0,7); ax.set_ylim(0,1); ax.axis('off')
+    for k,(c,lab) in enumerate(zip(CHANGE_COLORS,labels)):
+        ax.add_patch(Rectangle((k+.015,.38),.97,.62,facecolor=c,edgecolor='#d4dade' if k==3 else 'none',linewidth=.5))
+        ax.text(k+.5,.25,lab,ha='center',va='top',fontsize=9.0,color=INK)
+    fig.text(.175,.125,'Worse',ha='right',va='center',fontsize=12,fontweight='bold',color=CHANGE_COLORS[0])
+    fig.text(.825,.125,'Better',ha='left',va='center',fontsize=12,fontweight='bold',color=CHANGE_COLORS[-1])
+    handles=[Patch(facecolor=NO_RESIDENTS,edgecolor='none',label='No residents')]
+    if muni is not None: handles.append(Line2D([0],[0],color='#75818a',ls=':',label='Municipality boundary'))
+    fig.legend(handles=handles,loc='lower center',bbox_to_anchor=(.5,.012),ncol=len(handles),frameon=False,fontsize=10)
     save(fig,a.output,'best_ga_weighted_insufficiency_change' if weighted else 'best_ga_local_insufficiency_change')
 
 
-def intervention_map(a,grid,streets,interventions,muni,budget):
-    fig,ax=plt.subplots(figsize=(13.6,8.0))
-    fig.subplots_adjust(left=.035,right=.72,top=.83,bottom=.10)
-    fig.suptitle('Road-space interventions in the best verified design',fontsize=21,fontweight='bold',color=INK,y=.965)
-    fig.text(.5,.91,f'{budget/1000:.2f} km of the 50 km intervention budget  |  {len(interventions):,} interventions',ha='center',fontsize=13,color=MUTED)
-    area=grid.geometry.union_all() if hasattr(grid.geometry,'union_all') else grid.geometry.unary_union
-    gpd.GeoSeries([area],crs=grid.crs).plot(ax=ax,color='#f3f5f4',edgecolor='#c4ccd0',linewidth=.8,zorder=1)
-    ax.add_collection(LineCollection([list(g.coords) for g in streets.geometry],colors='#a7b0b5',linewidths=.66,alpha=.75,zorder=2))
-    # White casing separates highlighted roads from surrounding grey network.
-    display=interventions.drop_duplicates(['segment_id','intervention_type'])
-    ax.add_collection(LineCollection([list(g.coords) for g in display.geometry],colors='white',linewidths=4.2,zorder=3,capstyle='round'))
-    handles=[]
+def detail_bounds(grid, display, explicit=None):
+    """Find a compact window containing the most distinct intervention streets.
+
+    Automatic zoom uses the actual intervention midpoint locations, not assumed
+    municipality coordinates. Override with EPSG:2056 xmin ymin xmax ymax.
+    """
+    if explicit is not None:
+        x0,y0,x1,y1=map(float,explicit)
+        if not (x0<x1 and y0<y1): raise ValueError('Invalid --zoom-bounds')
+        return x0,y0,x1,y1
+    x0,y0,x1,y1=map(float,grid.total_bounds)
+    dx,dy=x1-x0,y1-y0
+    w=.46*dx
+    h=min(.80*dy,w/1.65)
+    points=np.array([(p.x,p.y) for p in display.geometry.interpolate(.5,normalized=True)])
+    # Candidate centers on a regular grid, maximizing number of interventions.
+    xs=np.linspace(x0+w/2,x1-w/2,45)
+    ys=np.linspace(y0+h/2,y1-h/2,35)
+    best=None
+    for x in xs:
+        for y in ys:
+            inside=(np.abs(points[:,0]-x)<=w/2)&(np.abs(points[:,1]-y)<=h/2)
+            n=int(inside.sum())
+            if best is None or n>best[0]: best=(n,x,y)
+    _,x,y=best
+    return x-w/2,y-h/2,x+w/2,y+h/2
+
+
+def intervention_panel(ax,grid,streets,display,muni,bounds,*,detail=False):
+    gpd.GeoSeries([study_area(grid)],crs=grid.crs).plot(ax=ax,color='#f4f6f7',edgecolor='#b8c5ce',linewidth=.85,zorder=1)
+    if muni is not None:
+        muni.boundary.plot(ax=ax,color='#98a3aa',linewidth=.65,linestyle=':',zorder=2)
+    ax.add_collection(LineCollection([list(g.coords) for g in streets.geometry],
+                      colors='#b4bec5',linewidths=.65 if detail else .40,alpha=.72,zorder=3))
+    # Draw a common casing below every coloured line; no white dots between links.
+    width=3.0 if detail else 2.0
+    ax.add_collection(LineCollection([list(g.coords) for g in display.geometry],
+                      colors='white',linewidths=width+1.5,zorder=4,capstyle='round',joinstyle='round'))
     for kind,(label,color) in TYPES.items():
-        rr=interventions.loc[interventions['intervention_type'].eq(kind)]
         dd=display.loc[display['intervention_type'].eq(kind)]
         if not dd.empty:
-            ax.add_collection(LineCollection([list(g.coords) for g in dd.geometry],colors=color,linewidths=2.65,zorder=4,capstyle='round'))
-        handles.append(Line2D([0],[0],color=color,lw=3.5,label=f'{label}\n{len(rr)} interventions · {rr.length_m.sum()/1000:.2f} km'))
-    handles.append(Line2D([0],[0],color='#a7b0b5',lw=1.3,label='Unmodified street network'))
-    if muni is not None: handles.append(Line2D([0],[0],color='#7d8992',ls=':',label='Municipality boundary'))
-    map_frame(ax,grid,muni)
-    fig.legend(handles=handles,loc='center left',bbox_to_anchor=(.735,.49),frameon=False,title='Intervention type',title_fontsize=13,fontsize=11,labelspacing=1.55,handlelength=2.7)
-    fig.text(.5,.04,'Street centre-lines show intervention locations; lane direction is retained in the exported data.\nBudget counts each direction-specific bus-lane intervention separately.',ha='center',fontsize=10,color=MUTED)
+            ax.add_collection(LineCollection([list(g.coords) for g in dd.geometry],colors=color,
+                              linewidths=width,zorder=5,capstyle='round',joinstyle='round'))
+    map_frame(ax,bounds,north=detail)
+
+
+def intervention_map(a,grid,streets,interventions,muni,budget):
+    display=interventions.drop_duplicates(['segment_id','intervention_type'])
+    zoom=detail_bounds(grid,display,a.zoom_bounds)
+    print('Detail map bounds (EPSG:2056):', ' '.join(f'{v:.0f}' for v in zoom))
+    fig=plt.figure(figsize=(16,8),facecolor='white')
+    fig.text(.035,.945,'Proposed road-space interventions',fontsize=27,fontweight='bold',color=INK,va='top')
+    fig.text(.037,.875,'Best MATSim-verified design  |  50 km maximum budget',fontsize=13,color=MUTED,va='top')
+    fig.text(.965,.945,f'{budget/1000:.1f} km',ha='right',va='top',fontsize=27,fontweight='bold',color=INK)
+    fig.text(.965,.875,f'{len(interventions):,} interventions',ha='right',va='top',fontsize=13,color=MUTED)
+    fig.text(.04,.77,'Study-area overview',fontsize=17,fontweight='bold',color=INK)
+    fig.text(.47,.77,'Detail of intervention concentration' if a.zoom_bounds is None else 'Selected detail area',fontsize=17,fontweight='bold',color=INK)
+    ax1=fig.add_axes([.035,.25,.395,.50]); ax2=fig.add_axes([.465,.25,.50,.50])
+    intervention_panel(ax1,grid,streets,display,muni,padded_bounds(grid.total_bounds,.05))
+    intervention_panel(ax2,grid,streets,display,muni,zoom,detail=True)
+    x0,y0,x1,y1=zoom
+    ax1.add_patch(Rectangle((x0,y0),x1-x0,y1-y0,fill=False,edgecolor=INK,linewidth=1.25,linestyle='--',zorder=9))
+    for ax in (ax1,ax2):
+        # The map itself supplies the context; avoid heavy panel boxes.
+        ax.set_anchor('C')
+    fig.add_artist(Line2D([.445,.445],[.29,.74],transform=fig.transFigure,color='#dbe1e6',lw=.8))
+    # Four short legend entries with a clear length/count summary underneath.
+    for i,(kind,(label,color)) in enumerate(TYPES.items()):
+        x=.045+i*.235
+        rr=interventions.loc[interventions['intervention_type'].eq(kind)]
+        fig.add_artist(Line2D([x,x+.035],[.205,.205],transform=fig.transFigure,color=color,lw=4.5,solid_capstyle='round'))
+        fig.text(x+.047,.205,label,va='center',fontsize=12.5,fontweight='semibold',color=INK)
+        fig.text(x+.047,.164,f'{rr.length_m.sum()/1000:.2f} km  ·  {len(rr):,} interventions',va='center',fontsize=11,color=MUTED)
+    handles=[Line2D([0],[0],color='#b4bec5',lw=1.5,label='Existing street network'),
+             Line2D([0],[0],color=INK,lw=1.25,ls='--',label='Detail extent')]
+    if muni is not None: handles.append(Line2D([0],[0],color='#98a3aa',ls=':',label='Municipality boundary'))
+    fig.legend(handles=handles,loc='lower center',bbox_to_anchor=(.5,.066),ncol=len(handles),frameon=False,fontsize=10)
+    fig.text(.5,.032,'Street centre-lines show intervention locations; bus-lane directions are counted separately in the budget.',ha='center',fontsize=9.5,color=MUTED)
     save(fig,a.output,'best_ga_interventions')
 
 
@@ -374,8 +507,7 @@ def main():
     muni=boundary(grid,a.municipalities)
     a.output.mkdir(parents=True,exist_ok=True)
     change_map(a,grid,streets,muni,stats,threshold,bf,sf)
-    if a.unweighted:
-        change_map(a,grid,streets,muni,stats,threshold,bf,sf,weighted=False)
+    change_map(a,grid,streets,muni,stats,threshold,bf,sf,weighted=False)
     intervention_map(a,grid,streets,interventions,muni,budget)
     grid.to_file(a.output/'best_ga_insufficiency_change.gpkg',layer='insufficiency_change',driver='GPKG',index=False)
     interventions.to_file(a.output/'best_ga_interventions.gpkg',layer='interventions',driver='GPKG',index=False)
