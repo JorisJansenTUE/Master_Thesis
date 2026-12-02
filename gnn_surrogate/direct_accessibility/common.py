@@ -63,7 +63,7 @@ def external_test_records(data):
     if not ids or len(all_ids)!=s['scenario_count']: raise ValueError('Invalid split count/test IDs')
     with (data/'preparation_metadata/source_manifest.csv').open() as f:
         reader=csv.DictReader(f)
-        required={'scenario','group','split','source','fingerprint','baseline_network_hash'}
+        required={'scenario','group','split','source','fingerprint'}
         if not required.issubset(reader.fieldnames or []):
             raise ValueError(f'Missing source manifest columns: {sorted(required-set(reader.fieldnames or []))}')
         rows=list(reader)
@@ -84,7 +84,7 @@ def external_test_records(data):
     selected=[]
     for sid in ids:
         r=dict(byid[sid][0])
-        if any(not (r.get(k) or '').strip() for k in ('source','fingerprint','baseline_network_hash','group')):
+        if any(not (r.get(k) or '').strip() for k in ('source','fingerprint','group')):
             raise ValueError(f'Missing source metadata for external test ID: {sid}')
         if Path(r['source']).name!=sid:
             raise ValueError(f'External test source basename mismatch: {sid}: {r["source"]}')
@@ -93,3 +93,41 @@ def external_test_records(data):
     if len({r['fingerprint'] for r in selected})!=len(ids): raise ValueError('Duplicate external test fingerprint')
     print(f'Selected {len(selected)} external test scenarios in splits.json order',flush=True)
     return selected
+
+
+def validate_external_source_baselines(rows, baseline):
+    """Verify raw scenario metadata against the two supported baseline identities.
+
+    Older manifests need not carry baseline_network_hash. Never manufacture it.
+    The original dataset builder accepts either the original source hashes or
+    hashes of the completed baseline network and schedule.
+    """
+    from collections import Counter
+    baseline=Path(baseline)
+    original=read(baseline/'scenario.json').get('baseline_hashes')
+    if not isinstance(original,dict) or not all(original.get(k) for k in ('network','schedule')):
+        raise ValueError(f'Original baseline metadata incomplete: {baseline}')
+    completed={'network':sha(baseline/'network.xml.gz'),
+               'schedule':sha(baseline/'transit_schedule.xml.gz')}
+    accepted_networks={original['network'],completed['network']}
+    counts=Counter(); errors=[]
+    for r in rows:
+        sid=r['scenario']; source=Path(r['source'])
+        try:
+            metadata=read(source/'scenario.json')
+            if metadata.get('id')!=sid:
+                raise ValueError(f'scenario.json ID={metadata.get("id")!r}')
+            hashes=metadata.get('baseline_hashes')
+            if hashes not in (original,completed):
+                raise ValueError(f'raw baseline_hashes={hashes!r}; expected original={original!r} or completed={completed!r}')
+            declared=(r.get('baseline_network_hash') or '').strip()
+            if declared and declared not in accepted_networks:
+                raise ValueError(f'manifest baseline_network_hash={declared!r} is incompatible')
+            counts['original' if hashes==original else 'completed']+=1
+            counts['manifest_hash_present' if declared else 'manifest_hash_absent']+=1
+        except (OSError,ValueError,TypeError) as exc:
+            errors.append(f'{sid}: {source}: {exc}')
+    print('External source baseline audit: '+json.dumps(dict(counts)),flush=True)
+    if errors:
+        raise ValueError(f'{len(errors)} external scenarios failed raw baseline validation:\n'+'\n'.join(errors[:10]))
+    return dict(counts)

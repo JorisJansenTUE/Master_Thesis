@@ -11,7 +11,7 @@ from optimization.fitness import _load_hexagons
 from accessibility.calculations.evaluate import calculate_accessibility
 from accessibility.calculations.population_metrics import load_population
 
-from gnn_surrogate.direct_accessibility.common import read,write,fixed_hashes,VERSION,check_external_fixed,external_test_records
+from gnn_surrogate.direct_accessibility.common import read,write,fixed_hashes,VERSION,check_external_fixed,external_test_records,validate_external_source_baselines
 
 def fingerprint(p):
     norm=[]
@@ -113,8 +113,18 @@ def external_rows(data, baseline, training):
     sid={r['scenario'] for r in rows}; fp={r['fingerprint'] for r in rows}
     if sid & {r['scenario'] for r in original} or fp & {r['fingerprint'] for r in original}:
         raise ValueError('External test scenarios overlap the original dataset')
-    source_hash=read(baseline/'scenario.json')['baseline_hashes']['network']
-    if any(r['baseline_network_hash']!=source_hash for r in rows): raise ValueError('External source baseline mismatch')
+    validate_external_source_baselines(rows,baseline)
+    # Confirm that the manifest describes the actual intervention configuration.
+    failures=[]
+    for r in rows:
+        try:
+            if fingerprint(Path(r['source']))!=r['fingerprint']:
+                raise ValueError('manifest fingerprint differs from interventions.json')
+        except (OSError,ValueError,TypeError) as exc:
+            failures.append(f'{r["scenario"]}: {exc}')
+    if failures:
+        raise ValueError(f'{len(failures)} external intervention identity errors:\n'+'\n'.join(failures[:10]))
+    print(f'External intervention fingerprints verified: {len(rows)}',flush=True)
     check_external_fixed(training,data)
     return rows,read(data/'fixed_provenance.json')
 
