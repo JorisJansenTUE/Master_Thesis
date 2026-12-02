@@ -21,7 +21,14 @@ from network_sampling.validation.connectivity import check_connectivity
 
 # Target budgets for immigrants: fractions of the GA's MAXIMUM budget.
 # The independent samplers remain unchanged; they receive a smaller target.
-IMMIGRANT_BUDGET_FRACTIONS = ((0.50, 0.67), (0.67, 0.83), (0.83, 1.0))
+#IMMIGRANT_BUDGET_FRACTIONS = ((0.50, 0.67), (0.67, 0.83), (0.83, 1.0))
+IMMIGRANT_BUDGET_FRACTIONS = (
+    (0.00, 0.20),
+    (0.20, 0.40),
+    (0.40, 0.60),
+    (0.60, 0.80),
+    (0.80, 1.00),
+)
 
 
 def configuration_hash(individual: list[Intervention]) -> str:
