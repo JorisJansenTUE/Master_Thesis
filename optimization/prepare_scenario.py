@@ -76,16 +76,31 @@ def make_example_individual(base, settings: dict, seed: int, kind: str):
     raise ValueError(f"Unknown candidate kind: {kind}")
 
 
-def prepare_one(network_path: Path, schedule_path: Path, out: Path,
-                interventions: list[Intervention], base, settings: dict,
-                source: str, *, matsim_jar: Path | None = None,
-                java: str = "java") -> Path:
-    """Publish one self-contained MATSim scenario; never overwrite completed work."""
+def initialize_dataset(network_path, schedule_path, out, base, settings):
+    """Shared dataset files: call once in the controller before parallel staging."""
     out.mkdir(parents=True, exist_ok=True)
     identity = _dataset_manifest(out, network_path, schedule_path, settings)
     segment_file = out / "street_segments.csv.gz"
     if not segment_file.is_file():
         write_street_segments(segment_file, base.index)
+    return identity
+
+
+def write_scenario_index(out):
+    scenario_names = sorted(p.name for p in out.iterdir()
+                            if p.is_dir() and (p / "scenario.json").is_file())
+    (out / "scenarios.txt").write_text("\n".join(scenario_names) + "\n",
+                                        encoding="utf-8")
+
+
+def prepare_one(network_path: Path, schedule_path: Path, out: Path,
+                interventions: list[Intervention], base, settings: dict,
+                source: str, *, matsim_jar: Path | None = None,
+                java: str = "java", identity: dict | None = None) -> Path:
+    """Publish one scenario. With a supplied identity, write only its own files."""
+    shared = identity is None
+    if shared:
+        identity = initialize_dataset(network_path, schedule_path, out, base, settings)
 
     ok, reason = validate_individual(
         interventions, eligible=base.eligible, network=base.network,
@@ -140,11 +155,9 @@ def prepare_one(network_path: Path, schedule_path: Path, out: Path,
         print(f"READY {scenario_id}: {len(interventions)} interventions, "
               f"{used_m:.1f} m/{settings['budget_m']:.1f} m; {mapped} mapped links")
 
-    # Compatibility with dataset generation's scenario index. No SLURM jobs yet.
-    scenario_names = sorted(p.name for p in out.iterdir()
-                            if p.is_dir() and (p / "scenario.json").is_file())
-    (out / "scenarios.txt").write_text("\n".join(scenario_names) + "\n",
-                                        encoding="utf-8")
+    # Only the controller may write the shared index during parallel preparation.
+    if shared:
+        write_scenario_index(out)
     return target
 
 

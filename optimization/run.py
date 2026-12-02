@@ -30,7 +30,7 @@ from optimization.ga import (
     build_spatial_context, configuration_hash, crossover, initial_population,
     mutate, validate_individual, IMMIGRANT_BUDGET_FRACTIONS,
 )
-from optimization.prepare_scenario import prepare_one
+from optimization.prepare_scenario import prepare_one, initialize_dataset, write_scenario_index
 from optimization import warm_start as warm
 from optimization.fitness_trial08 import FITNESS_VERSION, SETTINGS, validate_reference, scenario_hashes
 from concurrent.futures import ProcessPoolExecutor, as_completed
@@ -250,9 +250,39 @@ def _new_candidate_after_preflight_failure(
     return None
 
 
+# Persistent worker-local baseline and spatial context; never pickle the network
+# for each candidate. The same worker pool also performs surrogate evaluation.
+_WORKER_BASE = None
+_WORKER_CONTEXT = None
+_WORKER_BASE_KEY = None
+
+
+def _worker_base(baseline, budget):
+    global _WORKER_BASE, _WORKER_CONTEXT, _WORKER_BASE_KEY
+    key = (str(baseline), budget)
+    if _WORKER_BASE_KEY != key:
+        baseline = Path(baseline)
+        settings = {**DEFAULT_SETTINGS, "budget_m": budget}
+        _WORKER_BASE = load_baseline(baseline / "network.xml.gz",
+                                     baseline / "transit_schedule.xml.gz", settings)
+        _WORKER_CONTEXT = build_spatial_context(_WORKER_BASE.eligible, _WORKER_BASE.index)
+        _WORKER_BASE_KEY = key
+    return _WORKER_BASE, _WORKER_CONTEXT
+
+
+def _prepare_worker(baseline, budget, dataset, records, generation, jar, java, identity):
+    base, _ = _worker_base(baseline, budget)
+    baseline = Path(baseline)
+    settings = {**DEFAULT_SETTINGS, "budget_m": budget}
+    return prepare_one(baseline / "network.xml.gz", baseline / "transit_schedule.xml.gz",
+                       dataset, _individual(records), base, settings,
+                       source=f"GA generation {generation}", matsim_jar=jar,
+                       java=java, identity=identity)
+
+
 def _prepare_generation(
     state: dict, dataset: Path, base, *, parent_keys: list[str] | None = None,
-    matsim_jar: Path | None = None, java: str = "java",
+    matsim_jar: Path | None = None, java: str = "java", pool=None,
 ) -> Path:
     """Publish ONLY successfully prevalidated candidates into the SLURM manifest.
 
@@ -272,6 +302,20 @@ def _prepare_generation(
     gen_key = str(state["generation"])
     stats = diagnostics.setdefault(gen_key, {"passed": 0, "rejected": 0,
                                              "replacement_attempts": 0})
+    # Independent first attempts can run concurrently. Consume in slot order;
+    # replacements stay with the controller, preserving duplicate/rejection rules.
+    futures = {}
+    identity = None
+    if pool is not None:
+        identity = initialize_dataset(network, schedule, dataset, base, settings)
+        pending = [archive[key] for key in state["population"] if archive[key]["fitness"] is None]
+        if len({item["scenario"] for item in pending}) != len(pending):
+            raise ValueError("Duplicate scenario IDs in parallel preparation")
+        print(f"Preparing {len(pending)} candidates in parallel", flush=True)
+        for slot, key in enumerate(state["population"]):
+            if archive[key]["fitness"] is None:
+                futures[slot] = pool.submit(_prepare_worker, state["baseline"], state["budget_m"],
+                    dataset, archive[key]["interventions"], state["generation"], matsim_jar, java, identity)
     for slot in range(len(state["population"])):
         rng = random.Random(f"preflight:{state['seed']}:{state['generation']}:{slot}")
         for attempt in range(PREFLIGHT_MAX_REPLACEMENTS + 1):
@@ -281,11 +325,14 @@ def _prepare_generation(
                 break  # Historical fitness, elite or already evaluated child.
             individual = _individual(item["interventions"])
             try:
-                path = prepare_one(
-                    network, schedule, dataset, individual, base, settings,
-                    source=f"GA generation {state['generation']}",
-                    matsim_jar=matsim_jar, java=java,
-                )
+                if attempt == 0 and slot in futures:
+                    path = futures[slot].result()
+                else:
+                    path = prepare_one(
+                        network, schedule, dataset, individual, base, settings,
+                        source=f"GA generation {state['generation']}",
+                        matsim_jar=matsim_jar, java=java, identity=identity,
+                    )
             except MatsimConnectivityError as exc:
                 # This is a configuration rejection, NOT a Java execution error.
                 rejected.add(key)
@@ -324,6 +371,8 @@ def _prepare_generation(
         else:
             raise RuntimeError(f"Preflight retries exceeded for slot {slot}")
 
+    if pool is not None:
+        write_scenario_index(dataset)
     manifest = _generation_manifest(dataset, state["generation"],
                                     state["population"], archive)
     print(f"Generation {state['generation']} preflight: "
@@ -332,7 +381,7 @@ def _prepare_generation(
     return manifest
 
 
-def initialize(args: argparse.Namespace) -> None:
+def initialize(args: argparse.Namespace, *, work_pool=None) -> None:
     dataset = args.dataset
     backend = getattr(args, "evaluation_backend", "matsim")
     state_path = dataset / STATE_FILE
@@ -374,10 +423,12 @@ def initialize(args: argparse.Namespace) -> None:
                 if abs(current['fitness'] - float(seed['fitness'])) > 1e-8:
                     raise ValueError(f"Historical seed cache changed: {seed['scenario']}")
         print(f"Warm start: {len(historical)} historical, {len(seeds)-len(historical)} unevaluated seeds", flush=True)
+    sampling_start = perf_counter()
     population = initial_population(
         base, size=args.population, budget_m=args.budget,
         rng=random.Random(args.seed), settings=settings, initial=seeds,
     )
+    sampling_s = perf_counter() - sampling_start
     fingerprints = [configuration_hash(item) for item in population]
     archive = {}
     for item, key in zip(population, fingerprints):
@@ -444,10 +495,11 @@ def initialize(args: argparse.Namespace) -> None:
     manifest = _prepare_generation(
         state, dataset, base,
         matsim_jar=Path(check["jar"]) if check["enabled"] else None,
-        java=check["java"],
+        java=check["java"], pool=work_pool,
     )
     if backend == "surrogate_tt":
-        state["surrogate_timings"]["0"] = {"preparation_s": perf_counter()-prep_start}
+        state["surrogate_timings"]["0"] = {"preparation_s": perf_counter()-prep_start,
+                                           "initial_sampling_s": sampling_s}
     _write(state_path, state)
     print(f"State: {state_path}\nSubmit manifest: {manifest}")
     print("No MATSim simulations were launched.")
@@ -559,8 +611,55 @@ def _tournament(keys: list[str], archive: dict, rng: random.Random) -> str:
     return max(contestants, key=lambda key: (archive[key]["fitness"], key))
 
 
+def _breed_one(state, base, context, rng, diagnostics):
+    """One original tournament/crossover/mutation attempt, without deduplication."""
+    archive = state["archive"]
+    left_key = _tournament(state["population"], archive, rng)
+    left = _individual(archive[left_key]["interventions"])
+    parents = [left_key]
+    label = "mutation"
+    try:
+        if rng.random() < CROSSOVER_PROBABILITY:
+            right_key = _tournament(state["population"], archive, rng)
+            right = _individual(archive[right_key]["interventions"])
+            child = crossover(left, right, eligible=base.eligible,
+                              network=base.network, index=base.index,
+                              budget_m=state["budget_m"], rng=rng,
+                              context=context, diagnostics=diagnostics)
+            parents.append(right_key)
+            label = "spatial_crossover"
+        else:
+            child = left
+        if rng.random() < MUTATION_PROBABILITY:
+            steps = rng.choice(MUTATION_STEPS)
+            additions_before = diagnostics.get("mutation_add_patch", 0)
+            for _ in range(steps):
+                child = mutate(child, eligible=base.eligible, network=base.network,
+                               index=base.index, budget_m=state["budget_m"],
+                               rng=rng, context=context, diagnostics=diagnostics)
+            diagnostics["mutation_steps"] = diagnostics.get("mutation_steps", 0) + steps
+            mutation_label = ("patch_addition_mutation"
+                              if diagnostics.get("mutation_add_patch", 0) > additions_before
+                              else "local_mutation")
+            label = ("spatial_crossover+" if len(parents) > 1 else "") + mutation_label
+    except ValueError as exc:
+        if str(exc) != "Cannot repair offspring with current operators":
+            raise
+        diagnostics["repair_failed"] = diagnostics.get("repair_failed", 0) + 1
+        return None, None
+    return child, {"operator": label, "parents": parents,
+                   "best_parent_fitness": max(archive[k]["fitness"] for k in parents)}
+
+
+def _breed_worker(state, seed):
+    base, context = _worker_base(state["baseline"], state["budget_m"])
+    diag = {}
+    child, ancestry = _breed_one(state, base, context, random.Random(seed), diag)
+    return child, ancestry, diag
+
+
 def _offspring(state: dict, base, *, diagnostics: dict | None = None,
-               provenance: dict | None = None) -> list:
+               provenance: dict | None = None, pool=None) -> list:
     """Elitism, spatial crossover, predominantly local mutation, and immigrants.
 
     Candidate order is deterministic for the seed/generation. Connectivity
@@ -583,54 +682,45 @@ def _offspring(state: dict, base, *, diagnostics: dict | None = None,
     goal = target_size - immigrant_count
 
     attempts = 0
+    breeding_start = perf_counter()
+    if pool is not None:
+        # Only the current population is needed by workers, never the full archive.
+        breeding_state = {"baseline": state["baseline"], "budget_m": state["budget_m"],
+                          "population": state["population"],
+                          "archive": {key: {"fitness": archive[key]["fitness"],
+                                            "interventions": archive[key]["interventions"]}
+                                      for key in state["population"]}}
+        print(f"Generating {max(0, goal-len(next_population))} evolutionary offspring in parallel", flush=True)
     while len(next_population) < goal and attempts < target_size * 100:
-        attempts += 1
-        left_key = _tournament(state["population"], archive, rng)
-        left = _individual(archive[left_key]["interventions"])
-        parents = [left_key]
-        label = "mutation"
-        try:
-            if rng.random() < CROSSOVER_PROBABILITY:
-                right_key = _tournament(state["population"], archive, rng)
-                right = _individual(archive[right_key]["interventions"])
-                child = crossover(left, right, eligible=base.eligible,
-                                  network=base.network, index=base.index,
-                                  budget_m=state["budget_m"], rng=rng,
-                                  context=context, diagnostics=diagnostics)
-                parents.append(right_key)
-                label = "spatial_crossover"
-            else:
-                child = left
-            if rng.random() < MUTATION_PROBABILITY:
-                steps = rng.choice(MUTATION_STEPS)
-                additions_before = diagnostics.get("mutation_add_patch", 0)
-                for _ in range(steps):
-                    child = mutate(child, eligible=base.eligible, network=base.network,
-                                   index=base.index, budget_m=state["budget_m"],
-                                   rng=rng, context=context, diagnostics=diagnostics)
-                diagnostics["mutation_steps"] = diagnostics.get("mutation_steps", 0) + steps
-                mutation_label = ("patch_addition_mutation"
-                                  if diagnostics.get("mutation_add_patch", 0) > additions_before
-                                  else "local_mutation")
-                label = ("spatial_crossover+" if len(parents) > 1 else "") + mutation_label
-        except ValueError as exc:
-            if str(exc) != "Cannot repair offspring with current operators":
-                raise
-            diagnostics["repair_failed"] = diagnostics.get("repair_failed", 0) + 1
-            continue
-        key = configuration_hash(child)
-        if key in seen or not child:
-            diagnostics["duplicate_or_empty"] = diagnostics.get("duplicate_or_empty", 0) + 1
-            continue
-        next_population.append(child)
-        seen.add(key)
-        diagnostics["accepted_evolutionary"] = diagnostics.get("accepted_evolutionary", 0) + 1
-        provenance[key] = {
-            "operator": label, "parents": parents,
-            "best_parent_fitness": max(archive[k]["fitness"] for k in parents),
-        }
+        if pool is None:
+            child, ancestry = _breed_one(state, base, context, rng, diagnostics)
+            results = [(child, ancestry, {})]
+        else:
+            # Fixed batch size and ordered results make the RNG/acceptance order
+            # independent of worker count and completion order. This changes the
+            # exact trajectory relative to the original single RNG stream.
+            n = min(32, goal-len(next_population), target_size*100-attempts)
+            seeds = [rng.getrandbits(64) for _ in range(n)]
+            results = pool.map(_breed_worker, [breeding_state]*n, seeds)
+        for child, ancestry, diag in results:
+            attempts += 1
+            for name, value in diag.items():
+                diagnostics[name] = diagnostics.get(name, 0) + value
+            if child is None:
+                continue
+            key = configuration_hash(child)
+            if key in seen or not child:
+                diagnostics["duplicate_or_empty"] = diagnostics.get("duplicate_or_empty", 0) + 1
+                continue
+            next_population.append(child)
+            seen.add(key)
+            diagnostics["accepted_evolutionary"] = diagnostics.get("accepted_evolutionary", 0) + 1
+            provenance[key] = ancestry
 
     diagnostics["breeding_attempts"] = attempts
+    if pool is not None:
+        diagnostics["breeding_s"] = perf_counter() - breeding_start
+    immigrant_start = perf_counter()
     if len(next_population) < target_size:
         evolution_count = len(next_population)
         next_population = initial_population(
@@ -640,6 +730,8 @@ def _offspring(state: dict, base, *, diagnostics: dict | None = None,
         diagnostics["immigrants"] = len(next_population) - evolution_count
         for child in next_population[evolution_count:]:
             provenance[configuration_hash(child)] = {"operator": "immigrant", "parents": []}
+    if pool is not None:
+        diagnostics["immigrant_sampling_s"] = perf_counter() - immigrant_start
     return next_population
 
 
@@ -713,7 +805,7 @@ def _write_history(dataset: Path, history: list[dict]) -> None:
     os.replace(tmp, path)
 
 
-def advance(args: argparse.Namespace, *, surrogate_score=None) -> None:
+def advance(args: argparse.Namespace, *, surrogate_score=None, work_pool=None) -> None:
     dataset = args.dataset
     state_path = dataset / STATE_FILE
     state = _json(state_path)
@@ -815,7 +907,7 @@ def advance(args: argparse.Namespace, *, surrogate_score=None) -> None:
                          baseline / "transit_schedule.xml.gz", base_settings)
     operator_start = perf_counter()
     diag, provenance = {}, {}
-    next_population = _offspring(state, base, diagnostics=diag, provenance=provenance)
+    next_population = _offspring(state, base, diagnostics=diag, provenance=provenance, pool=work_pool)
     next_state = json.loads(json.dumps(state))  # simple independent JSON snapshot
     next_state["generation"] += 1
     next_state["population"] = [configuration_hash(x) for x in next_population]
@@ -827,13 +919,17 @@ def advance(args: argparse.Namespace, *, surrogate_score=None) -> None:
             )
     next_state.setdefault("operator_stats", {})[str(next_state["generation"])] = diag
     if backend == "surrogate_tt":
-        next_state["surrogate_timings"][str(state["generation"])]["operator_s"] = perf_counter()-operator_start
+        timing = next_state["surrogate_timings"][str(state["generation"])]
+        timing["operator_s"] = perf_counter()-operator_start
+        for name in ("breeding_s", "immigrant_sampling_s"):
+            if name in diag:
+                timing[name] = diag[name]
     prep_start = perf_counter()
     check = next_state["preflight"]
     manifest = _prepare_generation(
         next_state, dataset, base, parent_keys=state["population"],
         matsim_jar=Path(check["jar"]) if check["enabled"] else None,
-        java=check["java"],
+        java=check["java"], pool=work_pool,
     )
     if backend == "surrogate_tt":
         next_state["surrogate_timings"][str(next_state["generation"])] = {"preparation_s": perf_counter()-prep_start}

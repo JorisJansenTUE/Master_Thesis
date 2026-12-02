@@ -18,6 +18,19 @@ cd "$HPC_REPO"
 mkdir -p "$SURROGATE_DATASET"
 exec 9>"$SURROGATE_DATASET/.surrogate_controller.lock"
 flock -n 9 || { echo 'Another controller is running'; exit 1; }
+# Capture the Java module environment once, in an isolated subshell.
+# Workers invoke Java with this environment, never loading modules themselves.
+export PYTHONHASHSEED=0
+export SURROGATE_JAVA_ENV
+SURROGATE_JAVA_ENV=$(mktemp "${SLURM_TMPDIR:-${TMPDIR:-/tmp}}/ga-java.XXXXXXXX")
+trap 'rm -f -- "$SURROGATE_JAVA_ENV"' EXIT
+(
+    set +u  # match the standalone wrapper's module-loading environment
+    module purge
+    module load EESSI/2026.06
+    module load Java/25.36
+    /usr/bin/env -0 > "$SURROGATE_JAVA_ENV"
+)
 # Test module isolation before spending time preparing candidates.
 "$JAVA_WRAPPER" -version
 "$GNN_PYTHON" -c 'import torch, shapely; import optimization.surrogate.evaluation'

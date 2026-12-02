@@ -4,6 +4,7 @@ import csv
 import functools
 import math
 import multiprocessing as mp
+import os
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 from time import monotonic, perf_counter
@@ -107,32 +108,39 @@ def main():
     from optimization import fitness_trial08 as trial
     a.evaluation_provenance["java_wrapper"] = trial.sha(a.java)
     path=a.dataset/ga.STATE_FILE
-    if not path.exists():
-        ga.initialize(a)
-    state=ga._json(path)
-    if state.get('evaluation_backend')!='surrogate_tt' or state.get('evaluation_provenance')!=a.evaluation_provenance:
-        raise ValueError('Checkpoint backend or evaluation provenance changed')
-    for field in ('baseline','reference','spatial_dir','budget','seed','population','generations','elites','immigrants'):
-        key={'budget':'budget_m','population':'population_size'}.get(field,field)
-        v=getattr(a,field)
-        if state[key] != (str(v) if isinstance(v,Path) else v):
-            raise ValueError(f'Restart argument changed: {field}')
+    a.evaluation_provenance["parallel_breeding"] = "ordered_attempt_seeds_v1"
+    a.evaluation_provenance["python_hash_seed"] = os.environ.get("PYTHONHASHSEED")
+    def checked_state():
+        state = ga._json(path)
+        if state.get('evaluation_backend')!='surrogate_tt' or state.get('evaluation_provenance')!=a.evaluation_provenance:
+            raise ValueError('Checkpoint backend or evaluation provenance changed; use a new dataset')
+        for field in ('baseline','reference','spatial_dir','budget','seed','population','generations','elites','immigrants'):
+            key={'budget':'budget_m','population':'population_size'}.get(field,field)
+            v=getattr(a,field)
+            if state[key] != (str(v) if isinstance(v,Path) else v):
+                raise ValueError(f'Restart argument changed: {field}')
+        return state
+    if path.exists():
+        checked_state()  # Reject incompatible checkpoints before any writes.
     deadline=start+actual_job_walltime_s()-a.stop_margin_min*60
     try:
         with ProcessPoolExecutor(max_workers=a.workers, mp_context=mp.get_context('spawn'), initializer=init_worker,
             initargs=(a.gnn_dir,a.checkpoint,a.reference,a.spatial_dir,a.threads)) as pool:
+            if not path.exists():
+                ga.initialize(a, work_pool=pool)
+            state = checked_state()
             while state['phase']!='complete' and monotonic()<deadline:
-                ga.advance(a,surrogate_score=functools.partial(score_current,pool=pool))
+                ga.advance(a,surrogate_score=functools.partial(score_current,pool=pool),work_pool=pool)
                 state=ga._json(path)
                 diagnostics(a.dataset,state)
     finally:
-        state=ga._json(path)
-        diagnostics(a.dataset,state)
-        with (a.dataset/"surrogate_job_timings.csv").open("a", newline="") as f:
-            import os
-            w=csv.writer(f)
-            if f.tell()==0: w.writerow(["slurm_job_id","elapsed_s","generation","phase"])
-            w.writerow([os.environ.get("SLURM_JOB_ID", "local"),monotonic()-start,state["generation"],state["phase"]])
+        if path.exists():
+            state=ga._json(path)
+            diagnostics(a.dataset,state)
+            with (a.dataset/"surrogate_job_timings.csv").open("a", newline="") as f:
+                w=csv.writer(f)
+                if f.tell()==0: w.writerow(["slurm_job_id","elapsed_s","generation","phase"])
+                w.writerow([os.environ.get("SLURM_JOB_ID", "local"),monotonic()-start,state["generation"],state["phase"]])
     print('Surrogate optimisation phase:', state['phase'], flush=True)
 
 if __name__=='__main__':
