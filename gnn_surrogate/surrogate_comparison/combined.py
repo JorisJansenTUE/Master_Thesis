@@ -1,5 +1,5 @@
 """Summarise both held-out sets and matched neural inference benchmark."""
-import argparse
+import argparse,json
 from pathlib import Path
 import pandas as pd
 import numpy as np
@@ -26,7 +26,7 @@ def main():
         for ax,(name,path) in zip(axs,sets):
             s=pd.read_csv(path/'screening.csv')
             for m,g in s.groupby('method',sort=False):ax.plot(g.fraction,g[metric]*(100 if metric=='regret' else 1),label=m,color=COLORS.get(m,'.45' if m=='Random' else '.15'),ls='--' if m=='Random' else ':' if m=='Oracle' else '-',lw=1.5)
-            ax.set(title=name,xlabel='Fraction retained for MATSim');ax.set_xscale('log');ax.set_xticks([.001,.01,.05,.1,.2,.5,1]);ax.xaxis.set_major_formatter(PercentFormatter(1,decimals=1));
+            ax.set(title=name,xlabel='Fraction retained for MATSim');ax.set_xscale('log');ax.set_xticks([.001,.01,.05,.2,1]);ax.set_xticklabels(['0.1%','1%','5%','20%','100%']);
             if metric.startswith('recall'):ax.yaxis.set_major_formatter(PercentFormatter(1));ax.set_ylim(0,1.03)
         axs[0].set_ylabel(label);axs[1].legend(frameon=False,fontsize=8);save(fig,a.out,file)
     if a.benchmark:
@@ -34,6 +34,6 @@ def main():
         summary=d.groupby('method').milliseconds.agg(['count','mean','median','std']);summary['p95']=d.groupby('method').milliseconds.quantile(.95);summary.to_csv(a.out/'matched_forward_timing_ms.csv')
         fig,ax=plt.subplots(figsize=(6,3.8),layout='constrained');b=ax.boxplot([d[d.method==m].milliseconds for m in METHODS],labels=METHODS,showfliers=False,patch_artist=True,whis=(5,95));
         for patch,m in zip(b['boxes'],METHODS):patch.set(facecolor=COLORS[m],alpha=.4)
-        ax.set_ylabel('Neural forward pass (ms)');ax.set_title('Matched GPU, batch size 1; excludes routing and I/O');save(fig,a.out,'matched_forward_timing')
+        ax.set_ylabel('Neural forward pass (ms)');ax.set_title('Matched '+str(json.loads((a.benchmark/'hardware.json').read_text()).get('device','device')).upper()+', batch size 1; excludes routing and I/O');save(fig,a.out,'matched_forward_timing')
     print(f'PASS: combined report {a.out}')
 if __name__=='__main__':main()

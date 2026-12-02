@@ -113,7 +113,7 @@ def screenplots(s,out):
         for m,g in s.groupby('method',sort=False):
             style=dict(color=COLORS.get(m,'.45' if m=='Random' else '.15'),ls='--' if m=='Random' else ':' if m=='Oracle' else '-',lw=1.6)
             ax.plot(g.fraction,g[metric]*(100 if metric=='regret' else 1),label=m,**style)
-        ax.set(xlabel='Fraction retained for MATSim',ylabel=ylab);ax.xaxis.set_major_formatter(PercentFormatter(1));ax.set_xscale('log');ax.set_xticks([.001,.01,.05,.1,.2,.5,1]);ax.xaxis.set_major_formatter(PercentFormatter(1,decimals=1));ax.legend(frameon=False,loc='best',ncol=2)
+        ax.set(xlabel='Fraction retained for MATSim',ylabel=ylab);ax.xaxis.set_major_formatter(PercentFormatter(1));ax.set_xscale('log');ax.set_xticks([.001,.01,.05,.2,1]);ax.set_xticklabels(['0.1%','1%','5%','20%','100%']);ax.legend(frameon=False,loc='best',ncol=2)
         if metric.startswith('recall'):ax.yaxis.set_major_formatter(PercentFormatter(1));ax.set_ylim(0,1.03)
         save(fig,out,filename)
 
