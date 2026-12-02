@@ -47,18 +47,49 @@ def check_external_fixed(training, external):
 
 
 def external_test_records(data):
-    """Select only the existing test split; retain the original manifest on disk."""
+    """Use the frozen test split as authority; manifest supplies source metadata.
+
+    Other split assignments in the source manifest may predate the external
+    evaluation split. Never modify either input file.
+    """
     import csv
+    from collections import Counter, defaultdict
+    data=Path(data)
     s=read(data/'splits.json'); ids=s['test']; all_ids={}
     for split in ('train','val','test'):
         for sid in s[split]:
             if sid in all_ids: raise ValueError(f'Duplicate split ID: {sid}')
             all_ids[sid]=split
     if not ids or len(all_ids)!=s['scenario_count']: raise ValueError('Invalid split count/test IDs')
-    with (data/'preparation_metadata/source_manifest.csv').open() as f: rows=list(csv.DictReader(f))
-    if len(rows)!=len(all_ids) or len({r['scenario'] for r in rows})!=len(rows) or any(all_ids.get(r['scenario'])!=r['split'] for r in rows):
-        raise ValueError('Existing manifest and splits disagree')
-    byid={r['scenario']:r for r in rows}
-    selected=[byid[sid] for sid in ids]
+    with (data/'preparation_metadata/source_manifest.csv').open() as f:
+        reader=csv.DictReader(f)
+        required={'scenario','group','split','source','fingerprint','baseline_network_hash'}
+        if not required.issubset(reader.fieldnames or []):
+            raise ValueError(f'Missing source manifest columns: {sorted(required-set(reader.fieldnames or []))}')
+        rows=list(reader)
+    byid=defaultdict(list)
+    for r in rows: byid[r['scenario']].append(r)
+    missing=[sid for sid in ids if sid not in byid]
+    duplicate=[sid for sid in ids if len(byid.get(sid,[]))>1]
+    mismatches=Counter((r['split'],all_ids.get(r['scenario'],'not_in_splits')) for r in rows if r['split']!=all_ids.get(r['scenario']))
+    print('External split/source audit: '+json.dumps(dict(
+        split_counts={k:len(s[k]) for k in ('train','val','test')},manifest_rows=len(rows),
+        manifest_unique_ids=len(byid),missing_test_count=len(missing),missing_test_examples=missing[:10],
+        duplicate_test_count=len(duplicate),duplicate_test_examples=duplicate[:10],
+        manifest_only_count=len(set(byid)-set(all_ids)),
+        split_only_count=len(set(all_ids)-set(byid)),
+        role_mismatches={f'{a} -> {b}':n for (a,b),n in sorted(mismatches.items())})),flush=True)
+    if missing or duplicate:
+        raise ValueError('External test IDs require exactly one source manifest row each; see audit above')
+    selected=[]
+    for sid in ids:
+        r=dict(byid[sid][0])
+        if any(not (r.get(k) or '').strip() for k in ('source','fingerprint','baseline_network_hash','group')):
+            raise ValueError(f'Missing source metadata for external test ID: {sid}')
+        if Path(r['source']).name!=sid:
+            raise ValueError(f'External test source basename mismatch: {sid}: {r["source"]}')
+        r['split']='test'
+        selected.append(r)
     if len({r['fingerprint'] for r in selected})!=len(ids): raise ValueError('Duplicate external test fingerprint')
+    print(f'Selected {len(selected)} external test scenarios in splits.json order',flush=True)
     return selected
