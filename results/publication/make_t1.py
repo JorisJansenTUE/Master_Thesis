@@ -107,7 +107,7 @@ def evaluate(dataset, label, expected_n, checkpoint_hash):
 
 def write_table(path, rows):
     lookup = {(r['test_set'],r['subset'],r['method']):r for r in rows}
-    def fmt(v,d): return '--' if v is None else f'{v:.{d}f}'
+    def fmt(v,d): return '--' if v is None else f'{0.0 if round(v,d)==0 else v:.{d}f}'
     lines = [r'\begin{table}[t]',r'\centering',
              r'\caption{Raw link-level travel-time prediction performance on the low- and high-budget test sets. NC: no change in total travel time; UD: unchanged congestion delay; TT: travel-time surrogate.}',
              r'\label{tab:link_prediction}',r'\footnotesize',r'\setlength{\tabcolsep}{5pt}',
@@ -116,6 +116,7 @@ def write_table(path, rows):
     groups = [('all','rmse_s',r'RMSE of $\Delta t$ [s]',2),
               ('all','mae_s',r'MAE of $\Delta t$ [s]',2),
               ('all','r2_total_delta',r'$R^2$ of $\Delta t$',3),
+              ('all','r2_delay_delta',r'$R^2$ of $\Delta D$',3),
               ('modified','rmse_s',r'RMSE on modified links [s]',2)]
     for subset,key,title,decimals in groups:
         lines.append(r'\multicolumn{4}{@{}l}{\textit{'+title+r'}} \\')
@@ -129,8 +130,9 @@ def write_table(path, rows):
 def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root',type=Path,default=Path.home()/'locarno_ETH_Model')
-    p.add_argument('--out',type=Path,required=True)
+    p.add_argument('--out',type=Path,default=None)
     a=p.parse_args()
+    if a.out is None: a.out=a.root/'publication_plots'/'t1'
     v3=a.root/'gnn_training_tt_delay_expanded_v3'; ext=a.root/'gnn_training_tt_delay_trial08_seed123_test'
     ck=v3/'runs'/TAG/'best.pt'; h=sha(ck)
     if a.out.exists(): raise FileExistsError(a.out)

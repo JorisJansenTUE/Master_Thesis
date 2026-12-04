@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --job-name=compare-ud-spatial
-#SBATCH --partition=mech-cst-mov.cpu.q,tue.cpu2.q,tue.cpu3.q
+#SBATCH --partition=mech-cst-mov.cpu.q
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=32
@@ -21,7 +21,11 @@ esac
 LABEL="$1"
 EVALUATION="$GNN_DATA/runs/$TAG/evaluation_test_parallel"
 RANKING="$GNN_DATA/runs/$TAG/ranking_trial08_production_freeflow"
-OUT="$TRAIN_GNN/comparison_predictions/$LABEL/unchanged_delay"
+if [[ -n "${UD_ROOT:-}" ]]; then
+  OUT="$UD_ROOT/$LABEL"
+else
+  OUT="$TRAIN_GNN/comparison_predictions/$LABEL/unchanged_delay"
+fi
 module purge
 module load Umbrella/2024
 module load "${GA_PYTHON_MODULE:-Python/3.10.13}"

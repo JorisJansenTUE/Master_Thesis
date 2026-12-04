@@ -14,6 +14,9 @@ TAG='tt_delay_trial08_added'
 METHODS={'TT':'Travel time','ACC':'Direct accessibility','FIT':'Direct fitness','UD':'UD'}
 COLORS={'TT':'#377EB8','ACC':'#EF8A32','FIT':'#39965C','UD':'#777777'}
 STYLES={'TT':'-','ACC':'--','FIT':'-.','UD':':'}
+PLOT_METHODS=(*METHODS, 'Oracle')
+COLORS['Oracle']='#222222'
+STYLES['Oracle']=(0,(5,2,1,2))
 COLUMN_WIDTH=252/72.27
 
 
@@ -21,11 +24,12 @@ def read(p): return json.loads(p.read_text())
 def sha(p): return hashlib.sha256(p.read_bytes()).hexdigest()
 
 
-def load(v3,dataset,label,n):
+def load(v3,dataset,label,n,ud_root=None):
     report=v3/'comparison_report'/label/'paired_predictions.csv'
     ranking=dataset/'runs'/TAG/'ranking_trial08_production_freeflow'
     cfg=read(ranking/'evaluation_config.json')
-    ud=v3/'comparison_predictions'/label/'unchanged_delay'
+    ud=(v3/'comparison_predictions'/label/'unchanged_delay'
+        if ud_root is None else ud_root/label)
     uc=read(ud/'provenance.json'); us=read(ud/'summary.json')
     assert cfg['truth_policy']=='production' and cfg['floor']=='freeflow'
     assert uc['method']==us['method']=='unchanged_delay' and us['count']==n
@@ -61,8 +65,8 @@ def screening(d,b):
     y=d.actual.to_numpy(float); n=len(y); k=np.arange(1,n+1)
     true=np.argsort(-y,kind='stable'); top10=true[:10]; best=y.max()
     pieces=[]
-    for method,col in METHODS.items():
-        order=np.argsort(-d[col].to_numpy(float),kind='stable')
+    for method in PLOT_METHODS:
+        order=true if method=='Oracle' else np.argsort(-d[METHODS[method]].to_numpy(float),kind='stable')
         cum=np.maximum.accumulate(y[order]); regret=best-cum
         recall=np.cumsum(np.isin(order,top10))/10
         pieces.append(pd.DataFrame(dict(method=method,k=k,best_verified_fitness=cum,
@@ -78,31 +82,37 @@ def plot(curves,out,name,usetex):
     fig,axs=plt.subplots(2,1,figsize=(COLUMN_WIDTH,3.8),sharex=True)
     fig.subplots_adjust(left=.23,right=.965,bottom=.115,top=.88,hspace=.12)
     n=int(curves.k.max())
-    for method in METHODS:
+    for method in ('Oracle', *METHODS):
         d=curves[curves.method==method]
         for ax,metric in zip(axs,('regret_insufficiency_pp','recall_at_10')):
-            ax.step(d.k,d[metric],where='post',color=COLORS[method],ls=STYLES[method],lw=1.3,label=method)
+            ax.step(d.k,d[metric],where='post',color=COLORS[method],ls=STYLES[method],lw=1.1 if method=='Oracle' else 1.3,label=method,
+                    zorder=2 if method=='Oracle' else 3)
     for i,ax in enumerate(axs):
         ax.set_xscale('log');ax.set_xlim(1,n*1.03)
         ax.grid(True,which='major',color='.87',lw=.45);ax.set_axisbelow(True)
         ax.axvline(80,color='.35',ls='--',lw=.75,zorder=1)
         ax.text(.035,.94,f'({chr(97+i)})',transform=ax.transAxes,va='top',fontweight='bold',bbox=dict(facecolor='white',edgecolor='none',pad=.6))
-    axs[0].set_ylabel('Insufficiency\nreduction regret [pp]');axs[0].set_ylim(bottom=0)
+    axs[0].set_ylabel('Insufficiency\nreduction regret [pp]')
+    ymax=max(float(curves.regret_insufficiency_pp.max())*1.07,1e-6)
+    axs[0].set_ylim(-.04*ymax,ymax)
+    axs[0].set_yticks([t for t in axs[0].get_yticks() if 0<=t<=ymax])
     axs[0].text(80,.96,'80',transform=axs[0].get_xaxis_transform(),ha='center',va='top',fontsize=8,bbox=dict(facecolor='white',edgecolor='none',pad=.5))
     axs[1].set_ylabel(r'Recall@10');axs[1].set_ylim(-.025,1.04);axs[1].set_yticks([0,.25,.5,.75,1])
     axs[1].set_xlabel('Retained intervention sets')
     ticks=[1,10,80,1000,n];axs[1].xaxis.set_major_locator(FixedLocator(ticks));axs[1].xaxis.set_major_formatter(FixedFormatter([str(x) for x in ticks]));axs[1].xaxis.set_minor_locator(NullLocator())
     handles,labels=axs[0].get_legend_handles_labels()
-    fig.legend(handles,labels,ncol=4,loc='upper center',bbox_to_anchor=(.56,.99),frameon=False,columnspacing=.85,handlelength=1.8)
+    legend=dict(zip(labels,handles))
+    fig.legend([legend[m] for m in PLOT_METHODS],PLOT_METHODS,ncol=5,loc='upper center',bbox_to_anchor=(.55,.99),frameon=False,columnspacing=.7,handlelength=1.5,handletextpad=.4)
     for ext in ('pdf','svg','png'):fig.savefig(out/f'{name}.{ext}')
     plt.close(fig)
 
 
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--root',type=Path,default=Path.home()/'locarno_ETH_Model');p.add_argument('--out',type=Path,required=True);p.add_argument('--usetex',action='store_true');a=p.parse_args()
+    p.add_argument('--root',type=Path,default=Path.home()/'locarno_ETH_Model');p.add_argument('--out',type=Path,default=None);p.add_argument('--ud-root',type=Path,default=None,help='Optional directory containing internal/ and external/ UD outputs');p.add_argument('--usetex',action='store_true');a=p.parse_args()
+    if a.out is None: a.out=a.root/'publication_plots'/'f1'
     v3=a.root/'gnn_training_tt_delay_expanded_v3';ext=a.root/'gnn_training_tt_delay_trial08_seed123_test'
-    lo,c1,b1,fp1=load(v3,v3,'internal',3173);hi,c2,b2,fp2=load(v3,ext,'external',3107)
+    lo,c1,b1,fp1=load(v3,v3,'internal',3173,a.ud_root);hi,c2,b2,fp2=load(v3,ext,'external',3107,a.ud_root)
     for key in ('fitness_version','settings','truth_policy','floor','reference_sha256','mask_sha256','checkpoint_sha256'):
         assert c1[key]==c2[key],key
     assert np.isclose(b1,b2,atol=1e-10,rtol=0) and not set(lo.scenario)&set(hi.scenario)
@@ -113,7 +123,7 @@ def main():
     for name,d,b in [('combined',pd.concat([lo,hi],ignore_index=True),b1),('low',lo,b1),('high',hi,b2)]:
         curves=screening(d,b);curves.to_csv(a.out/f'f1_{name}_curves.csv',index=False)
         plot(curves,a.out,f'f1_{name}',a.usetex)
-        for method in METHODS:
+        for method in PLOT_METHODS:
             q=curves[curves.method==method]; first=int(q.loc[q.regret_fitness_pp==0,'k'].min());r80=float(q.loc[q.k==80,'recall_at_10'].iloc[0]);print(name,method,'first zero regret',first,'recall@10 at 80',r80,flush=True)
             if name=='combined' and method=='TT' and (first!=13 or not np.isclose(r80,.8)):print('WARNING: historical screening check differs; inspect tied best scores and input versions.')
     print('PASS:',a.out)
