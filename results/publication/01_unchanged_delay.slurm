@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --job-name=compare-ud-spatial
-#SBATCH --partition=mech-cst-mov.cpu.q, tue.cpu2.q, tue.cpu3.q
+#SBATCH --partition=mech-cst-mov.cpu.q,tue.cpu2.q,tue.cpu3.q
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=32
