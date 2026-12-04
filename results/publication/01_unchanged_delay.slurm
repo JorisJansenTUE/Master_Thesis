@@ -28,7 +28,7 @@ module load "${GA_PYTHON_MODULE:-Python/3.10.13}"
 cd "$PROJECT_ROOT"
 export PYTHONPATH="$PROJECT_ROOT:${PYTHONPATH:-}"
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-srun "$PYTHON_BIN" -u "$PROJECT_ROOT/publication_results/unchanged_delay_spatial.py" \
+srun "$PYTHON_BIN" -u "$PROJECT_ROOT/results/publication/unchanged_delay_spatial.py" \
   --gnn-dir "$GNN_DATA" --evaluation "$EVALUATION" --ranking "$RANKING" \
   --checkpoint "$TRAIN_GNN/runs/$TAG/best.pt" --spatial "$SPATIAL_DIR" \
   --reference "$REFERENCE_FILE" --labels "$GNN_DATA/accessibility_targets" \
