@@ -1,6 +1,6 @@
 #!/bin/bash -l
 #SBATCH --job-name=dual-peak-data
-#SBATCH --partition=mech-cst-mov.cpu.q
+#SBATCH --partition=tue.cpu3.q
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
 #SBATCH --cpus-per-task=16
