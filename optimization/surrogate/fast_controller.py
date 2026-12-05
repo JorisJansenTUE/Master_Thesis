@@ -81,7 +81,7 @@ def parallel_population(base, *, baseline, pool, size, budget_m, rng,
     offset = rng.randrange(len(IMMIGRANT_BUDGET_FRACTIONS))
     attempt = 0
     while len(population) < size and attempt < limit:
-        n = min(32, size - len(population), limit - attempt)
+        n = min(80, size - len(population), limit - attempt)
         tasks = []
         for i in range(attempt, attempt+n):
             seed = rng.randrange(2**31)
@@ -260,7 +260,7 @@ def _offspring(state: dict, base, *, diagnostics: dict | None = None,
             # Fixed batch size and ordered results make the RNG/acceptance order
             # independent of worker count and completion order. This changes the
             # exact trajectory relative to the original single RNG stream.
-            n = min(32, goal-len(next_population), target_size*100-attempts)
+            n = min(80, goal-len(next_population), target_size*100-attempts)
             seeds = [rng.getrandbits(64) for _ in range(n)]
             results = pool.map(_breed_worker, [breeding_state]*n, seeds)
         for child, ancestry, diag in results:

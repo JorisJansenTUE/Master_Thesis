@@ -3,15 +3,15 @@
 #SBATCH --partition=mech-cst-mov.cpu.q
 #SBATCH --nodes=1
 #SBATCH --ntasks=1
-#SBATCH --cpus-per-task=66
-#SBATCH --mem=128G
-#SBATCH --time=24:00:00
+#SBATCH --cpus-per-task=82
+#SBATCH --mem=192G
+#SBATCH --time=12:00:00
 #SBATCH --output=slurm_logs/ga-tt-v3-fast_%j.out
 #SBATCH --error=slurm_logs/ga-tt-v3-fast_%j.err
 set -Eeuo pipefail
 # Separate cold-start search; explicit env overrides remain supported.
 export GA_SEED="${GA_SEED:-321}"
-export WORKERS="${WORKERS:-32}"
+export WORKERS="${WORKERS:-80}"
 export THREADS_PER_WORKER="${THREADS_PER_WORKER:-2}"
 export SURROGATE_DATASET="${SURROGATE_DATASET:-${BASE:-$HOME/locarno_ETH_Model}/GA_surrogate/tt_v3_${GA_BUDGET_M:-50000}m_seed${GA_SEED}_fast}"
 source "$SLURM_SUBMIT_DIR/hpc/GA_optimization/surrogate/config.sh"
