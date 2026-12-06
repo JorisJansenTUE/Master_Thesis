@@ -80,7 +80,7 @@ def plot(curves,out,name,usetex):
         'pdf.fonttype':42,'svg.fonttype':'none','savefig.dpi':600,
         'xtick.major.size':2.8,'ytick.major.size':2.8,'xtick.major.width':.6,'ytick.major.width':.6})
     fig,axs=plt.subplots(2,1,figsize=(COLUMN_WIDTH,3.35),sharex=True)
-    fig.subplots_adjust(left=.18,right=.94,bottom=.135,top=.855,hspace=.25)
+    fig.subplots_adjust(left=.18,right=.94,bottom=.135,top=.94,hspace=.25)
     n=int(curves.k.max())
     visible=curves[curves.method.isin(PLOT_METHODS)]
 
@@ -138,10 +138,13 @@ def plot(curves,out,name,usetex):
 
     handles,labels=axs[0].get_legend_handles_labels()
     legend=dict(zip(labels,handles))
-    fig.legend([legend[m] for m in PLOT_METHODS],PLOT_METHODS,
-               ncol=4,loc='upper center',bbox_to_anchor=(.56,.985),
-               frameon=False,columnspacing=1.2,handlelength=2.0,
-               handletextpad=.45,borderaxespad=0)
+    boxed_legend=axs[0].legend(
+        [legend[m] for m in PLOT_METHODS], PLOT_METHODS,
+        loc='upper right', ncol=1, frameon=True, fancybox=False, shadow=False,
+        facecolor='white', edgecolor='.65', framealpha=1,
+        borderpad=.35, labelspacing=.24, handlelength=2.1,
+        handletextpad=.45, borderaxespad=.45)
+    boxed_legend.get_frame().set_linewidth(.5)
     for ext in ('pdf','svg','png'):
         fig.savefig(out/f'{name}.{ext}')
     plt.close(fig)

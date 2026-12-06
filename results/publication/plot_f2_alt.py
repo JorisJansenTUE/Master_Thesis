@@ -165,17 +165,17 @@ def plot(g, out, usetex, wide=False):
     })
     # Hue identifies the seed; shade identifies the quantity. All curves solid.
     colors = {
-        123: ('#0072B2', '#80B6D6'),
-        321: ('#D55E00', '#E9AD80'),
+        123: ('#0072B2', '#6BA6C8'),
+        321: ('#D55E00', '#DD9769'),
     }
     specs = [
-        [('best_predicted_reduction_pct', 'Pred.'),
-         ('best_predicted_verified_reduction_pct', 'Ver.')],
+        [('best_predicted_reduction_pct', 'Predicted'),
+         ('best_predicted_verified_reduction_pct', 'Verified')],
         [('top10_mean_error_reduction_pp', 'Top 10'),
-         ('mean_error_reduction_pp', 'All')],
+         ('mean_error_reduction_pp', 'All candidates')],
     ]
-    fig, axs = plt.subplots(2, 1, figsize=(516/72.27 if wide else COLUMN_WIDTH, 3.65), sharex=True)
-    fig.subplots_adjust(left=.10 if wide else .18, right=.95, bottom=.12, top=.865, hspace=.60)
+    fig, axs = plt.subplots(2, 1, figsize=(516/72.27 if wide else COLUMN_WIDTH, 3.35), sharex=True)
+    fig.subplots_adjust(left=.10 if wide else .18, right=.95, bottom=.135, top=.94, hspace=.28)
     x0, x1 = int(g.generation.min()), int(g.generation.max())
     for i, (ax, spec) in enumerate(zip(axs, specs)):
         # Draw secondary curves first so they do not obscure the primary curves.
@@ -188,27 +188,29 @@ def plot(g, out, usetex, wide=False):
         ax.grid(axis='y', color='.90', lw=.4)
         ax.set_axisbelow(True)
         ax.tick_params(pad=3)
-        ax.text(0, 1.035, f'({chr(97+i)})', transform=ax.transAxes,
+        ax.text(0, 1.018, f'({chr(97+i)})', transform=ax.transAxes,
                 va='bottom', ha='left', fontweight='bold', fontsize=8)
         values = g[[s[0] for s in spec]].to_numpy(float)
         lo, hi = float(np.nanmin(values)), float(np.nanmax(values))
-        if i == 1:
-            lo, hi = min(lo, 0), max(hi, 0)
-            ax.axhline(0, color='.55', lw=.7, zorder=1)
+        lo, hi = min(lo, 0), max(hi, 0)
+        ax.axhline(0, color='.55', lw=.7, zorder=1)
         if lo == hi:
             lo, hi = lo-.5, hi+.5
-        ticks = MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10]).tick_values(lo, hi)
+        ticks = MaxNLocator(nbins=6, steps=[1, 2, 2.5, 4, 5, 10]).tick_values(lo, hi)
         ax.set_ylim(ticks[0], ticks[-1]); ax.set_yticks(ticks)
         ax.yaxis.set_major_formatter(FuncFormatter(lambda y,pos: f'{y:g}'))
-        # One compact two-row legend per panel, with a column for each seed.
+        # Conventional legend; order groups entries by seed.
         handles = [Line2D([0], [0], color=colors[seed][j], lw=1.2,
-                          label=f'{seed} {label}')
-                   for seed in (123,321) for j, (_, label) in enumerate(spec)]
-        ax.legend(handles=handles, loc='lower center', bbox_to_anchor=(.56,1.015),
-                  ncol=2, frameon=False, handlelength=1.8, columnspacing=1.1,
-                  handletextpad=.45, borderaxespad=0, labelspacing=.3)
+                          solid_capstyle='butt', label=f'{seed}: {label.lower()}')
+                   for seed in (123, 321) for j, (_, label) in enumerate(spec)]
+        legend = ax.legend(handles=handles, loc='lower right' if i == 0 else 'upper right',
+                           ncol=1, frameon=True, fancybox=False, shadow=False,
+                           facecolor='white', edgecolor='.65', framealpha=1,
+                           borderpad=.35, labelspacing=.24, handlelength=2.1,
+                           handletextpad=.45, borderaxespad=.45)
+        legend.get_frame().set_linewidth(.5)
     axs[0].set_ylabel(r'Reduction [\%]' if usetex else 'Reduction [%]')
-    axs[1].set_ylabel('Signed error [pp]')
+    axs[1].set_ylabel('Mean error [pp]')
     axs[1].set_xlabel('Generation')
     if x0 < x1:
         ticks = MaxNLocator(nbins=5, integer=True, steps=[1,2,5,10]).tick_values(x0,x1)
