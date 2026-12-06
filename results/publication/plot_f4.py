@@ -238,7 +238,7 @@ def args():
     p.add_argument('--verification', type=Path, help='Override verification directory (e.g. scratch copy)')
     p.add_argument('--origins', type=Path, help='Default: spatial_dir/origins.gpkg from GA state')
     p.add_argument('--municipalities', type=Path, help='Optional polygon layer, with CRS')
-    p.add_argument('--output', type=Path, default=BASE.parent/'publication_plots')
+    p.add_argument('--output', type=Path, default=BASE.parent/'publication_plots'/'f4')
     p.add_argument('--formats', nargs='+', choices=['pdf', 'svg', 'png'], default=['pdf', 'svg', 'png'])
     p.add_argument('--appendix-metric', choices=['weighted','jobs','local','all'], default='weighted',
                    help='Weighted insufficiency by default; optional job gains or local insufficiency maps')
