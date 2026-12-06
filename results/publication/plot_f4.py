@@ -662,13 +662,13 @@ def main_pair(a, maps, records, pair, hex_bounds, net_bounds, muni, limits):
         text_inches(fig,x+cw/2,h-.055,f'A{i}: {r["budget_km"]:.2f} km, {r["gain_pp"]:+.3f} pp',
                     ha='center',va='top',fontsize=10)
         panel_heading(fig,x+cw/2,net_bottom+nh+.045,chr(97+j),'Road-space interventions')
-        network_map(ax_inches(fig,x,net_bottom,cw,nh),grid,streets,lines,a.water_geometry,net_bounds,j==0)
+        network_map(ax_inches(fig,x,net_bottom,cw,nh),grid,streets,lines,a.water_geometry,net_bounds,False)
         zoom_note(fig,x+cw/2,net_bottom-.10,lines,net_bounds)
         for k,m in enumerate(('bike','pt')):
             xm=x+k*(mw+innergap)
             col=f'{m}_improvement_pp'
             hex_map(ax_inches(fig,xm,bottom,mw,mh),grid,col,'weighted',limits,muni,hex_bounds)
-            panel_heading(fig,xm+mw/2,modal_top+.055,chr(99+2*j+k),MODES[m],float(grid[col].sum()))
+            panel_heading(fig,xm+mw/2,modal_top+.055,f'{chr(97+j)}{k+1}',MODES[m],float(grid[col].sum()))
     network_legend(fig,w/2,legend_y,a.water_geometry,ncol=3)
     heat_legend(fig,'weighted',limits)
     save(a,fig,'F4_main')
