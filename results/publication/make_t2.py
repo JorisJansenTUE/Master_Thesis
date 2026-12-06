@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import numpy as np
 import pandas as pd
-from scipy.stats import spearmanr
 
 METHODS = {'TT': 'Travel time', 'ACC': 'Direct accessibility', 'FIT': 'Direct fitness'}
 MODES = ('car', 'bike', 'pt')
@@ -41,9 +40,18 @@ def spatial_rows(x):
     return rows
 
 
+def spearman(y, p):
+    # Pearson correlation of average ranks, including tied values.
+    if np.ptp(y) == 0 or np.ptp(p) == 0:
+        return np.nan
+    ry = pd.Series(y).rank(method="average").to_numpy(float)
+    rp = pd.Series(p).rank(method="average").to_numpy(float)
+    return float(np.corrcoef(ry, rp)[0, 1])
+
+
 def fit_row(y,p):
     e=p-y; den=np.mean((y-y.mean())**2)
-    return dict(n=len(y),mae_pp=100*np.mean(np.abs(e)),rmse_pp=100*np.sqrt(np.mean(e**2)),bias_pp=100*np.mean(e),r2=1-np.mean(e**2)/den if den else np.nan,spearman=spearmanr(y,p)[0] if np.ptp(p)>0 and np.ptp(y)>0 else np.nan)
+    return dict(n=len(y),mae_pp=100*np.mean(np.abs(e)),rmse_pp=100*np.sqrt(np.mean(e**2)),bias_pp=100*np.mean(e),r2=1-np.mean(e**2)/den if den else np.nan,spearman=spearman(y,p))
 
 
 def verify_close(a,b,rtol=0,atol=1e-8):
@@ -112,6 +120,9 @@ def make_tex(out, rows, spatial, require_ud):
         lines.append(r'\multicolumn{'+str(ncols)+r'}{@{}l}{\textit{'+title+r'}} \\')
 
     def add_row(label, data, metric, decimals, minimize, mode=None):
+        missing = set(order) - set(data.index)
+        if missing:
+            raise ValueError(f"Missing methods for {label}, {metric}: {sorted(missing)}")
         vals=[float(data.loc[m,metric]) for m in order]
         finite=[v for v in vals if np.isfinite(v)]
         best=(min(finite) if minimize else max(finite)) if finite else np.nan
@@ -132,14 +143,14 @@ def make_tex(out, rows, spatial, require_ud):
             for _,budget,_ in BS:
                 group(budget+' -- '+title)
                 for mode,display in [('car','Car'),('bike','Bicycle'),('pt','PT')]:
-                    q=rows[(rows.test_set==budget)&(rows.mode==mode)].set_index('method',verify_integrity=True)
+                    q=rows[(rows['test_set']==budget)&(rows['mode']==mode)].set_index('method',verify_integrity=True)
                     add_row(display,q,metric,decimals,minimize,mode)
                 lines.append(r'\hline')
     else:
         for metric,title,decimals,minimize in [('r2',r'Coefficient of determination ($R^2$)',3,False),('mae_pp','MAE [pp]',3,True),('spearman',r'Spearman rank correlation ($\rho$)',3,False)]:
             group(title)
             for _,budget,_ in BS:
-                q=rows[rows.test_set==budget].set_index('method',verify_integrity=True)
+                q=rows[rows['test_set']==budget].set_index('method',verify_integrity=True)
                 add_row(budget,q,metric,decimals,minimize)
             lines.append(r'\hline')
     lines.extend([r'\end{tabular*}',r'\end{table}'])
