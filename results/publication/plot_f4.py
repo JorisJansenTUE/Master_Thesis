@@ -35,7 +35,7 @@ TYPES = {
     'protected_bike_lane': ('Protected bicycle lane', '#007f70'),
     'bicycle_street': ('Bicycle street', '#2664ae'),
     'dedicated_bus_lane': ('Dedicated bus lane', '#b52d82'),
-    'destination_only': ('ZTL', '#d67a16'),
+    'destination_only': ('Destination-only', '#d67a16'),
 }
 
 NO_RESIDENTS = '#d5d9de'
@@ -350,12 +350,24 @@ def load(a):
 
 
 def shared_extent(maps):
-    # Include every displayed intervention (no corridor clipped by the origin extent).
-    bounds = np.asarray([g.total_bounds for grid, _, lines in maps for g in (grid, lines)])
-    lo, hi = bounds[:, :2].min(axis=0), bounds[:, 2:].max(axis=0)
-    pad = .035*(hi-lo)
-    return tuple(np.r_[lo-pad, hi+pad])
+    """
+    Shared focused extent for publication maps:
+    use intervention geometries as the anchor, then add a modest buffer.
+    This avoids showing large empty peripheral areas.
+    """
+    line_bounds = np.asarray([lines.total_bounds for _, _, lines in maps])
+    lo = line_bounds[:, :2].min(axis=0)
+    hi = line_bounds[:, 2:].max(axis=0)
 
+    dx, dy = hi[0] - lo[0], hi[1] - lo[1]
+
+    # smaller padding than before
+    pad_x = max(0.08 * dx, 600)
+    pad_y = max(0.08 * dy, 600)
+
+    x0, y0, x1, y1 = lo[0] - pad_x, lo[1] - pad_y, hi[0] + pad_x, hi[1] + pad_y
+
+    return (x0, y0, x1, y1)
 
 def frame(ax, bounds, decorate=False):
     x0, y0, x1, y1 = bounds
@@ -409,8 +421,8 @@ def save(a, fig, stem):
 # all five alternatives). Display 0.001 pp rather than tiny decimals in pp.
 # Robust clipping affects colour only; all numeric summaries retain full values.
 METRICS = {
-    'weighted': dict(factor=1000., label='Contribution to fitness gain per hexagon [0.001 pp]',
-                     worse='More insufficiency', better='Less insufficiency', suffix='improvement_pp'),
+    'weighted': dict(factor=1000., label='Change in accessibility insufficiency contribution [0.001 pp]', 
+                 worse='Higher insufficiency', better='Lower insufficiency', suffix='improvement_pp'),
     'jobs': dict(factor=1., label='Change in jobs reachable within 20 min [jobs]',
                  worse='Fewer jobs', better='More jobs', suffix='jobs_change'),
     'local': dict(factor=100., label='Local reduction in insufficiency [pp]',
@@ -424,9 +436,15 @@ def metric_cols(kind):
 
 
 def nice_ceiling(v):
-    """Round up to a readable number; all colourbar ticks are exact multiples."""
-    power = 10.**np.floor(np.log10(v))
-    return float(next(k*power for k in (1, 2, 2.5, 5, 10) if k*power >= v))
+    """
+    Round up to a readable number, but with finer steps than
+    1, 2, 2.5, 5, 10 so we avoid jumping too quickly to 100.
+    """
+    power = 10.0 ** np.floor(np.log10(v))
+    for k in (1, 1.5, 2, 3, 4, 5, 6, 8, 10):
+        if k * power >= v:
+            return float(k * power)
+    return float(10 * power)
 
 
 def scale(maps, kind, override=None):
@@ -435,7 +453,7 @@ def scale(maps, kind, override=None):
                            for g, _, _ in maps for c in metric_cols(kind)])
     require(np.isfinite(vals).all(), f'Non-finite {kind} map values')
     nonzero = np.abs(vals[np.abs(vals) > TOL*factor])
-    raw = float(np.quantile(nonzero, .98)) if len(nonzero) else 0.
+    raw = float(np.quantile(nonzero, .95)) if len(nonzero) else 0.
     limit = float(override) if override is not None else nice_ceiling(raw) if raw > 0 else 1.
     require(np.isfinite(limit) and limit > 0, 'Colour limit must be finite and positive')
     if kind == 'jobs' and override is None:
@@ -556,34 +574,74 @@ def appendix(a, item, record, bounds, muni, kind, limits):
 
 
 def main_pair(a, maps, records, pair, bounds, muni, limits):
-    """Exactly four maps: columns are alternatives, rows are intervention / net benefit."""
-    w=TEXT_WIDTH
-    ratio=(bounds[3]-bounds[1])/(bounds[2]-bounds[0])
-    margin=.12; gap=.18
-    mw=(w-2*margin-gap)/2; mh=mw*ratio
-    bottom=1.04
-    # Shared intervention legend between rows, separated from map content.
-    net_bottom=bottom+mh+.98
-    h=net_bottom+mh+.61
-    fig=plt.figure(figsize=(w,h))
-    for j,i in enumerate(pair):
-        grid,streets,lines=maps[i-1]
-        r=records[i-1]
-        x=margin+j*(mw+gap)
-        text_inches(fig,x+mw/2,h-.07,f'Alternative A{i} — {r["budget_km"]:.2f} km',
-                    ha='center',va='top',fontsize=10)
-        text_inches(fig,x+mw/2,net_bottom+mh+.07,f'({chr(97+j)}) Road-space interventions',
-                    ha='center',va='bottom',fontsize=9)
-        network_map(ax_inches(fig,x,net_bottom,mw,mh),grid,streets,lines,muni,bounds,j==0)
-        text_inches(fig,x+mw/2,bottom+mh+.07,
-                    f'({chr(99+j)}) Net insufficiency reduction ({r["gain_pp"]:+.3f} pp)',
-                    ha='center',va='bottom',fontsize=9)
-        hex_map(ax_inches(fig,x,bottom,mw,mh),grid,'total_improvement_pp',
-                'weighted',limits,muni,bounds,False)
-    network_legend(fig,w/2,bottom+mh+.57,muni,ncol=3)
-    heat_legend(fig,'weighted',limits)
-    save(a,fig,'F4_main')
+    """
+    Thesis figure:
+    two alternatives side by side (A1 vs A3 by default),
+    each with one intervention map on top and three modal panels below.
+    """
+    w = TEXT_WIDTH
+    ratio = (bounds[3] - bounds[1]) / (bounds[2] - bounds[0])
 
+    outer_margin = 0.10
+    between_cols = 0.18
+    inner_gap = 0.08
+
+    col_w = (w - 2 * outer_margin - between_cols) / 2
+    map_w = col_w
+    map_h = map_w * ratio
+
+    modal_w = (col_w - 2 * inner_gap) / 3
+    modal_h = modal_w * ratio
+
+    bottom = 1.10
+    top_map_bottom = bottom + modal_h + 0.58
+    h = top_map_bottom + map_h + 0.70
+
+    fig = plt.figure(figsize=(w, h))
+
+    for j, i in enumerate(pair):
+        grid, streets, lines = maps[i - 1]
+        r = records[i - 1]
+        x0 = outer_margin + j * (col_w + between_cols)
+
+        # Column title
+        text_inches(
+            fig, x0 + col_w / 2, h - 0.06,
+            f'Alternative A{i} — {r["budget_km"]:.2f} km, {r["gain_pp"]:+.3f} pp',
+            ha='center', va='top', fontsize=10
+        )
+
+        # Top intervention map
+        text_inches(
+            fig, x0 + col_w / 2, top_map_bottom + map_h + 0.06,
+            '(a) Road-space interventions' if j == 0 else '(e) Road-space interventions',
+            ha='center', va='bottom', fontsize=9
+        )
+        ax_top = ax_inches(fig, x0, top_map_bottom, map_w, map_h)
+        network_map(ax_top, grid, streets, lines, muni, bounds, j == 0)
+
+        # Bottom modal panels
+        labels = [('car', 'Car'), ('bike', 'Bicycle'), ('pt', 'Public transport')]
+        letters_left = ['b', 'c', 'd']
+        letters_right = ['f', 'g', 'h']
+        letters = letters_left if j == 0 else letters_right
+
+        for k, (m, label) in enumerate(labels):
+            xm = x0 + k * (modal_w + inner_gap)
+            ax = ax_inches(fig, xm, bottom, modal_w, modal_h)
+            col = f'{m}_improvement_pp'
+            hex_map(ax, grid, col, 'weighted', limits, muni, bounds, False)
+
+            contrib = float(grid[col].sum())
+            text_inches(
+                fig, xm + modal_w / 2, bottom + modal_h + 0.07,
+                f'({letters[k]}) {label} ({contrib:+.3f} pp)',
+                ha='center', va='bottom', fontsize=8.5
+            )
+
+    network_legend(fig, w / 2, bottom + modal_h + 0.62, muni, ncol=3)
+    heat_legend(fig, 'weighted', limits)
+    save(a, fig, 'F4_main')
 
 def main():
     a=args()
@@ -595,11 +653,10 @@ def main():
     maps, records, state, pairs=load(a)
     bounds=shared_extent(maps)
     muni=boundary(maps[0][0],a.municipalities)
-    least=min(pairs,key=lambda p:(p['jaccard'],p['alternative_a'],p['alternative_b']))
-    pair=tuple(a.pair) if a.pair else (least['alternative_a'],least['alternative_b'])
-    require(len(set(pair))==2,'The main figure requires two different alternatives')
-    chosen=next(p for p in pairs if {p['alternative_a'],p['alternative_b']}==set(pair))
-    print(f'Main figure: A{pair[0]} and A{pair[1]}, Jaccard={chosen["jaccard"]:.6f}',flush=True)
+    pair = tuple(a.pair) if a.pair else (1, 3)
+    require(len(set(pair)) == 2, 'The main figure requires two different alternatives')
+    chosen = next(p for p in pairs if {p['alternative_a'], p['alternative_b']} == set(pair))
+    print(f'Main figure: A{pair[0]} and A{pair[1]}, Jaccard={chosen["jaccard"]:.6f}', flush=True)
     kinds=['weighted','jobs','local'] if a.appendix_metric=='all' else [a.appendix_metric]
     scales={kind:scale(maps,kind,a.weighted_limit if kind=='weighted' else None)
             for kind in sorted(set(kinds)|{'weighted'})}
