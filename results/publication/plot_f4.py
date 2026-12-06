@@ -21,7 +21,7 @@ import geopandas as gpd
 import numpy as np
 import pandas as pd
 
-from plot_best_ga_solution_presentation import (
+from accessibility.calculations.plot_best_ga_solution_presentation import (
     accessibility_changes, physical_streets, boundary, study_area,
     read_json, sha, TYPES, MODES, CHANGE_COLORS, NO_RESIDENTS,
 )
