@@ -1,664 +1,278 @@
 #!/usr/bin/env python3
-from __future__ import annotations
-
+"""F2: paired predicted and MATSim-verified GA discovery statistics.
+Read-only analysis of a completed, fully verified surrogate archive.
+"""
 import argparse
 import json
-import math
 from pathlib import Path
-from typing import Dict, Iterable, Optional, Tuple
 
-import matplotlib
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import matplotlib
+matplotlib.use('Agg')
+import matplotlib.pyplot as plt
+from matplotlib.ticker import MaxNLocator, FuncFormatter
 from matplotlib.lines import Line2D
-from matplotlib.ticker import MaxNLocator, FormatStrFormatter
 
-# -----------------------------
-# Publication style parameters
-# -----------------------------
-TEX_PT_TO_IN = 1.0 / 72.27
-COLUMN_WIDTH_PT = 252.0
-TEXT_WIDTH_PT = 516.0
+ROOT = Path.home() / 'locarno_ETH_Model'
+OUT = ROOT / 'publication_plots' / 'f2_two_runs'
+COLUMN_WIDTH = 252 / 72.27
 
-COLUMN_WIDTH_IN = COLUMN_WIDTH_PT * TEX_PT_TO_IN
-TEXT_WIDTH_IN = TEXT_WIDTH_PT * TEX_PT_TO_IN
 
-FONT_SIZE = 9.0
-LABEL_SIZE = 9
-TICK_SIZE = 8
-LEGEND_SIZE = 8
+def read_json(path):
+    return json.loads(path.read_text())
 
-LW_PRIMARY = 1.2
-LW_SECONDARY = 1.2
-LW_ZERO = 0.7
-LW_GRID = 0.4
-LW_SPINE = 0.6
-LW_TICK = 0.6
 
-# Colorblind-friendly Okabe-Ito inspired choices
-COLORS = {
-    123: {
-        "primary": "#0072B2",   # blue
-        "secondary": "#80B6D6", # light blue
-    },
-    321: {
-        "primary": "#D55E00",   # vermillion
-        "secondary": "#E9AD80", # light vermillion
-    },
-}
+def load_archive(dataset, verified_path):
+    state = read_json(dataset / 'optimization_state.json')
+    if state.get('phase') != 'complete' or state.get('evaluation_backend') != 'surrogate_tt':
+        raise ValueError('Expected a completed TT surrogate GA.')
+    generations = sorted(int(h['generation']) for h in state['history'])
+    if generations != list(range(int(state['generations']))):
+        raise ValueError('Incomplete or duplicate generation history.')
 
-plt.rcParams.update({
-    "font.size": FONT_SIZE,
-    "axes.labelsize": LABEL_SIZE,
-    "xtick.labelsize": TICK_SIZE,
-    "ytick.labelsize": TICK_SIZE,
-    "legend.fontsize": LEGEND_SIZE,
-    "font.family": "serif",
-    "mathtext.fontset": "stix",
-    "axes.linewidth": LW_SPINE,
-    "xtick.major.width": LW_TICK,
-    "ytick.major.width": LW_TICK,
-    "xtick.minor.width": LW_TICK,
-    "ytick.minor.width": LW_TICK,
-})
-
-# -----------------------------
-# Defaults
-# -----------------------------
-ROOT = Path.home() / "locarno_ETH_Model"
-DEFAULT_RUN123 = ROOT / "GA_surrogate" / "tt_v3_50km_seed123_parallel"
-DEFAULT_RUN321 = ROOT / "GA_surrogate" / "tt_v3_50km_seed321_fast"
-DEFAULT_OUT = ROOT / "publication_plots" / "f2_two_runs"
-
-DEFAULT_BASELINE_FITNESS = 0.895550672348684
-
-# -----------------------------
-# Helpers
-# -----------------------------
-PREDICTED_COL_CANDIDATES = [
-    "predicted_fitness",
-    "fitness_gnn",
-    "fitness_predicted",
-    "surrogate_fitness",
-]
-
-VERIFIED_COL_CANDIDATES = [
-    "verified_fitness",
-    "fitness_matsim",
-    "fitness_actual",
-    "actual_fitness",
-]
-
-GENERATION_COL_CANDIDATES = [
-    "generation",
-    "created_generation",
-    "evaluated_generation",
-]
-
-ID_COL_CANDIDATES = [
-    "config_hash",
-    "scenario",
-    "candidate_id",
-    "fingerprint",
-    "name",
-]
-
-STATUS_COL_CANDIDATES = [
-    "status",
-    "verification_status",
-]
-
-def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(
-        description="Create F2 figure for two surrogate GA runs."
-    )
-    parser.add_argument(
-        "--run123",
-        type=Path,
-        default=DEFAULT_RUN123,
-        help="Archive directory for seed123 run.",
-    )
-    parser.add_argument(
-        "--run321",
-        type=Path,
-        default=DEFAULT_RUN321,
-        help="Archive directory for seed321 run.",
-    )
-    parser.add_argument(
-        "--baseline-fitness",
-        type=float,
-        default=DEFAULT_BASELINE_FITNESS,
-        help="Baseline fitness f0 used to convert fitness to reduction in accessibility insufficiency.",
-    )
-    parser.add_argument(
-        "--out",
-        type=Path,
-        default=DEFAULT_OUT,
-        help="Output directory.",
-    )
-    parser.add_argument(
-        "--wide",
-        action="store_true",
-        help="Create the figure at full text width instead of column width.",
-    )
-    return parser.parse_args()
-
-def choose_existing_column(columns: Iterable[str], candidates: Iterable[str]) -> Optional[str]:
-    cols = list(columns)
-    lower_map = {c.lower(): c for c in cols}
-    for cand in candidates:
-        if cand.lower() in lower_map:
-            return lower_map[cand.lower()]
-    return None
-
-def read_csv_head(path: Path, nrows: int = 5) -> Optional[pd.DataFrame]:
-    try:
-        return pd.read_csv(path, nrows=nrows)
-    except Exception:
-        return None
-
-def list_csvs(root: Path) -> list[Path]:
-    return sorted(root.rglob("*.csv"))
-
-def preference_score(path: Path) -> Tuple[int, int]:
-    name = str(path).lower()
-    score = 0
-    if "verification" in name:
-        score += 40
-    if "verified" in name:
-        score += 25
-    if "archive" in name:
-        score += 20
-    if "collect" in name:
-        score += 10
-    if "summary" in name:
-        score -= 5
-    if "history" in name:
-        score -= 15
-    if "timing" in name:
-        score -= 15
-    if "evaluation" in name:
-        score -= 10
-    return (score, -len(name))
-
-def find_surrogate_eval_csv(run_dir: Path) -> Path:
-    direct = run_dir / "surrogate_evaluations.csv"
-    if direct.exists():
-        return direct
-
-    candidates = []
-    for path in list_csvs(run_dir):
-        if path.name == "surrogate_evaluations.csv":
-            return path
-        head = read_csv_head(path)
-        if head is None:
-            continue
-        cols = head.columns
-        pred = choose_existing_column(cols, PREDICTED_COL_CANDIDATES)
-        gen = choose_existing_column(cols, GENERATION_COL_CANDIDATES)
-        ident = choose_existing_column(cols, ID_COL_CANDIDATES)
-        if pred and gen and ident:
-            candidates.append(path)
-
-    if not candidates:
-        raise FileNotFoundError(
-            f"Could not locate surrogate evaluation CSV in {run_dir}"
-        )
-    return sorted(candidates, key=preference_score, reverse=True)[0]
-
-def find_verification_csv(run_dir: Path) -> Path:
-    candidates = []
-    for path in list_csvs(run_dir):
-        head = read_csv_head(path)
-        if head is None:
-            continue
-        cols = head.columns
-        ver = choose_existing_column(cols, VERIFIED_COL_CANDIDATES)
-        gen = choose_existing_column(cols, GENERATION_COL_CANDIDATES)
-        ident = choose_existing_column(cols, ID_COL_CANDIDATES)
-        if ver and gen and ident:
-            candidates.append(path)
-
-    if not candidates:
-        raise FileNotFoundError(
-            f"Could not locate verification CSV in {run_dir}"
-        )
-    return sorted(candidates, key=preference_score, reverse=True)[0]
-
-def standardize_frame(df: pd.DataFrame) -> pd.DataFrame:
-    df = df.copy()
-    pred_col = choose_existing_column(df.columns, PREDICTED_COL_CANDIDATES)
-    ver_col = choose_existing_column(df.columns, VERIFIED_COL_CANDIDATES)
-    gen_col = choose_existing_column(df.columns, GENERATION_COL_CANDIDATES)
-    id_col = choose_existing_column(df.columns, ID_COL_CANDIDATES)
-    status_col = choose_existing_column(df.columns, STATUS_COL_CANDIDATES)
-
-    rename = {}
-    if pred_col:
-        rename[pred_col] = "predicted_fitness"
-    if ver_col:
-        rename[ver_col] = "verified_fitness"
-    if gen_col:
-        rename[gen_col] = "generation"
-    if id_col:
-        rename[id_col] = "candidate_id"
-    if status_col:
-        rename[status_col] = "status"
-
-    df = df.rename(columns=rename)
-
-    keep = [c for c in [
-        "candidate_id",
-        "generation",
-        "predicted_fitness",
-        "verified_fitness",
-        "status",
-    ] if c in df.columns]
-
-    return df[keep]
-
-def merge_predicted_and_verified(pred: pd.DataFrame, ver: pd.DataFrame) -> pd.DataFrame:
-    pred = standardize_frame(pred)
-    ver = standardize_frame(ver)
-
-    # If verification table already contains both predicted and verified fitness, use it.
-    if {"candidate_id", "generation", "predicted_fitness", "verified_fitness"}.issubset(ver.columns):
-        merged = ver.copy()
-    else:
-        if "candidate_id" not in pred.columns or "candidate_id" not in ver.columns:
-            raise ValueError("Could not identify a common candidate identifier for merge.")
-
-        pred = pred.drop_duplicates(subset=["candidate_id"], keep="first")
-        ver = ver.drop_duplicates(subset=["candidate_id"], keep="first")
-
-        merged = ver.merge(
-            pred[["candidate_id", "generation", "predicted_fitness"]],
-            on="candidate_id",
-            how="left",
-            suffixes=("", "_pred"),
-        )
-
-        if "generation_x" in merged.columns and "generation_y" in merged.columns:
-            merged["generation"] = merged["generation_x"].fillna(merged["generation_y"])
-            merged = merged.drop(columns=["generation_x", "generation_y"])
-        elif "generation" not in merged.columns and "generation_pred" in merged.columns:
-            merged["generation"] = merged["generation_pred"]
-
-    if "status" in merged.columns:
-        merged = merged[
-            merged["status"].astype(str).str.lower().isin({"verified", "success", "ok", "completed"})
-            | merged["status"].isna()
-        ].copy()
-
-    needed = ["candidate_id", "generation", "predicted_fitness", "verified_fitness"]
-    missing = [c for c in needed if c not in merged.columns]
-    if missing:
-        raise ValueError(f"Merged data missing columns: {missing}")
-
-    merged["generation"] = pd.to_numeric(merged["generation"], errors="coerce")
-    merged["predicted_fitness"] = pd.to_numeric(merged["predicted_fitness"], errors="coerce")
-    merged["verified_fitness"] = pd.to_numeric(merged["verified_fitness"], errors="coerce")
-
-    merged = merged.dropna(subset=["candidate_id", "generation", "predicted_fitness", "verified_fitness"]).copy()
-    merged["generation"] = merged["generation"].astype(int)
-
-    # Keep the earliest evaluation if duplicates somehow exist.
-    merged = merged.sort_values(["candidate_id", "generation"]).drop_duplicates(
-        subset=["candidate_id"], keep="first"
-    )
-
-    return merged
-
-def fitness_to_reduction(fitness: pd.Series | np.ndarray, baseline_fitness: float) -> pd.Series | np.ndarray:
-    denom = 1.0 - baseline_fitness
-    return 100.0 * (fitness - baseline_fitness) / denom
-
-def summarize_run(df: pd.DataFrame, seed: int, baseline_fitness: float) -> pd.DataFrame:
-    data = df.copy()
-
-    data["predicted_reduction"] = fitness_to_reduction(data["predicted_fitness"], baseline_fitness)
-    data["verified_reduction"] = fitness_to_reduction(data["verified_fitness"], baseline_fitness)
-    data["signed_error_pp"] = data["predicted_reduction"] - data["verified_reduction"]
-
+    # The GA records the first evaluation generation separately from creation.
+    # The full shortlist exporter uses created_generation in its generation field.
     rows = []
-    for generation, group in data.groupby("generation", sort=True):
-        g = group.sort_values("predicted_fitness", ascending=False).reset_index(drop=True)
+    for key, entry in state['archive'].items():
+        if entry.get('fitness_source') != 'surrogate_tt':
+            continue
+        f = float(entry['fitness'])
+        if not np.isfinite(f) or not 0 <= f <= 1:
+            raise ValueError(f'Invalid surrogate fitness: {key}')
+        rows.append(dict(config_hash=key, scenario=entry['scenario'],
+                         created_generation=int(entry['created_generation']),
+                         generation=int(entry['evaluated_generation']),
+                         predicted_fitness=f))
+    archive = pd.DataFrame(rows)
+    if archive.empty or archive.config_hash.duplicated().any() or archive.scenario.duplicated().any():
+        raise ValueError('Empty or duplicated surrogate archive.')
+    if not archive.generation.isin(generations).all():
+        raise ValueError('Evaluation generation outside completed history.')
+    if (archive.created_generation > archive.generation).any():
+        raise ValueError('Evaluation precedes candidate creation.')
+    n = len(archive)
 
-        top1 = g.iloc[0]
-        top10 = g.head(min(10, len(g)))
+    if verified_path is None:
+        preferred = dataset / 'verification' / f'verified_fitness_{n}.csv'
+        if preferred.is_file():
+            verified_path = preferred
+        else:
+            # Some full-archive exports use a requested size larger than n.
+            # Only select files containing every archive fingerprint exactly once.
+            matches = []
+            for path in sorted((dataset / 'verification').glob('verified_fitness_*.csv')):
+                keys = pd.read_csv(path, usecols=['config_hash'], dtype=str).config_hash
+                if len(keys) == n and set(keys) == set(archive.config_hash):
+                    matches.append(path)
+            if len(matches) != 1:
+                raise ValueError(f'Expected one full verification CSV; found {matches}. Use --verified.')
+            verified_path = matches[0]
 
-        rows.append({
-            "seed": seed,
-            "generation": generation,
-            "n_candidates": int(len(g)),
-            "predicted_best_reduction": float(top1["predicted_reduction"]),
-            "verified_of_predicted_best_reduction": float(top1["verified_reduction"]),
-            "best_candidate_signed_error_pp": float(top1["signed_error_pp"]),
-            "all_candidates_mean_error_pp": float(g["signed_error_pp"].mean()),
-            "top10_mean_error_pp": float(top10["signed_error_pp"].mean()),
-            "all_candidates_mean_reduction_pred": float(g["predicted_reduction"].mean()),
-            "all_candidates_mean_reduction_ver": float(g["verified_reduction"].mean()),
-        })
+    v = pd.read_csv(verified_path, dtype={'config_hash': str, 'scenario': str})
+    required = {'config_hash', 'scenario', 'generation', 'status',
+                'predicted_fitness', 'verified_fitness'}
+    if not required.issubset(v.columns):
+        raise ValueError(f'Missing verification columns: {required - set(v.columns)}')
+    if v.config_hash.duplicated().any() or v.scenario.duplicated().any():
+        raise ValueError('Duplicate verification records.')
+    if len(v) != n or set(v.config_hash) != set(archive.config_hash):
+        raise ValueError(f'Verification does not cover the full archive: {len(v)} versus {n}.')
+    if not v.status.eq('verified').all():
+        raise ValueError(f'Not all candidates verified: {v.status.value_counts().to_dict()}')
+    if not np.isfinite(v.verified_fitness).all() or not v.verified_fitness.between(0, 1).all():
+        raise ValueError('Invalid verified fitness values.')
 
-    out = pd.DataFrame(rows).sort_values("generation").reset_index(drop=True)
-    return out
+    d = archive.merge(v.rename(columns={'generation': 'verification_generation',
+                                        'predicted_fitness': 'verification_prediction'}),
+                      on=['config_hash', 'scenario'], how='left', validate='one_to_one')
+    if d.verified_fitness.isna().any():
+        raise ValueError('Verification scenario names do not match archive.')
+    if not np.allclose(d.predicted_fitness, d.verification_prediction, rtol=0, atol=1e-10):
+        raise ValueError('Verification predictions do not match frozen archive.')
+    if not np.array_equal(d.created_generation, d.verification_generation):
+        raise ValueError('Verification creation generations do not match archive.')
+    if 'evaluated_generation' in d.columns and not np.array_equal(d.generation, d.evaluated_generation):
+        raise ValueError('Verification evaluation generations do not match archive.')
 
-def set_axis_style(ax: matplotlib.axes.Axes) -> None:
-    ax.grid(axis="y", which="major", color="0.90", linewidth=LW_GRID)
-    ax.grid(False, axis="x")
-    for spine in ax.spines.values():
-        spine.set_linewidth(LW_SPINE)
-    ax.tick_params(axis="both", which="major", length=3.0, width=LW_TICK)
-    ax.tick_params(axis="both", which="minor", length=2.0, width=LW_TICK)
+    baseline_path = Path(state['baseline']) / 'accessibility_trial08' / 'fitness.json'
+    baseline = read_json(baseline_path)
+    for field in ('fitness_version', 'reference_sha256'):
+        if baseline.get(field) != state.get(field) or not baseline.get(field):
+            raise ValueError(f'Baseline cache differs from GA state: {field}')
+    f0 = float(baseline['fitness'])
+    if not 0 <= f0 < 1:
+        raise ValueError('Invalid baseline fitness.')
 
-def make_plot(
-    stats123: pd.DataFrame,
-    stats321: pd.DataFrame,
-    out_pdf: Path,
-    out_svg: Path,
-    out_png: Path,
-    wide: bool,
-) -> None:
-    width = TEXT_WIDTH_IN if wide else COLUMN_WIDTH_IN
-    height = 3.55 if not wide else 3.9
+    print(f'Archive: {n:,} unique surrogate evaluations; all MATSim-verified.')
+    print(f'Verification: {verified_path}')
+    print(f'Baseline fitness: {f0:.15f}')
+    return d, generations, f0, verified_path, baseline_path
 
-    fig, axs = plt.subplots(
-        2, 1,
-        figsize=(width, height),
-        sharex=True,
-        constrained_layout=False
-    )
 
-    ax0, ax1 = axs
+def resolve_run(root, seed, override):
+    # Use the two designated experiment directories, never infer by seed.
+    run_names = {
+        123: 'tt_v3_50km_seed123_parallel',
+        321: 'tt_v3_50km_seed321_fast',
+    }
+    run = Path(override) if override is not None else root / 'GA_surrogate' / run_names[seed]
+    if not (run / 'optimization_state.json').is_file():
+        raise FileNotFoundError(f'Seed {seed}: missing state at {run / "optimization_state.json"}')
+    print(f'Seed {seed}: {run}', flush=True)
+    return run
 
-    # -------------------------
-    # Panel (a): best per gen
-    # -------------------------
-    ax0.plot(
-        stats123["generation"],
-        stats123["predicted_best_reduction"],
-        color=COLORS[123]["primary"],
-        linewidth=LW_PRIMARY,
-        solid_capstyle="round",
-        label="Seed 123 predicted",
-    )
-    ax0.plot(
-        stats123["generation"],
-        stats123["verified_of_predicted_best_reduction"],
-        color=COLORS[123]["secondary"],
-        linewidth=LW_SECONDARY,
-        solid_capstyle="round",
-        label="Seed 123 verified",
-    )
-    ax0.plot(
-        stats321["generation"],
-        stats321["predicted_best_reduction"],
-        color=COLORS[321]["primary"],
-        linewidth=LW_PRIMARY,
-        solid_capstyle="round",
-        label="Seed 321 predicted",
-    )
-    ax0.plot(
-        stats321["generation"],
-        stats321["verified_of_predicted_best_reduction"],
-        color=COLORS[321]["secondary"],
-        linewidth=LW_SECONDARY,
-        solid_capstyle="round",
-        label="Seed 321 verified",
-    )
 
-    # zero reference
-    ax0.axhline(0, color="0.80", linewidth=LW_ZERO, zorder=0)
+def generation_statistics(d, generations, f0, seed):
+    scale = 100 / (1 - f0)
+    rows = []
+    for generation in generations:
+        q = d.loc[d['generation'].eq(generation)].sort_values(
+            ['predicted_fitness', 'config_hash'], ascending=[False, True])
+        errors = scale * (q['predicted_fitness'] - q['verified_fitness'])
+        row = dict(seed=seed, generation=generation, n_candidates=len(q),
+                   top10_count=min(10, len(q)),
+                   mean_error_reduction_pp=errors.mean(),
+                   top10_mean_error_reduction_pp=(errors.iloc[:10].mean()
+                                                   if len(q) >= 10 else np.nan))
+        if len(q):
+            best = q.iloc[0]
+            row.update(best_predicted_hash=best['config_hash'],
+                       best_predicted_fitness=best['predicted_fitness'],
+                       best_predicted_verified_fitness=best['verified_fitness'],
+                       best_predicted_reduction_pct=scale*(best['predicted_fitness']-f0),
+                       best_predicted_verified_reduction_pct=scale*(best['verified_fitness']-f0),
+                       best_predicted_error_pp=errors.iloc[0])
+        rows.append(row)
+    g = pd.DataFrame(rows)
+    if g['n_candidates'].sum() != len(d):
+        raise ValueError('Generation aggregation lost candidates.')
+    return g
 
-    ax0.set_ylabel("Reduction [%]")
-    set_axis_style(ax0)
 
-    ymin0 = min(
-        stats123["verified_of_predicted_best_reduction"].min(),
-        stats321["verified_of_predicted_best_reduction"].min(),
-        0.0,
-    )
-    ymax0 = max(
-        stats123["predicted_best_reduction"].max(),
-        stats321["predicted_best_reduction"].max(),
-    )
-    pad0 = 0.06 * (ymax0 - ymin0 if ymax0 > ymin0 else 1.0)
-    ax0.set_ylim(ymin0 - pad0, ymax0 + pad0)
-
-    ax0.text(
-        0.0, 1.02, "(a)",
-        transform=ax0.transAxes,
-        ha="left", va="bottom",
-        fontsize=LABEL_SIZE, fontweight="bold"
-    )
-
-    legend_a = [
-        Line2D([0], [0], color=COLORS[123]["primary"], lw=LW_PRIMARY, label="Seed 123 predicted"),
-        Line2D([0], [0], color=COLORS[123]["secondary"], lw=LW_SECONDARY, label="Seed 123 verified"),
-        Line2D([0], [0], color=COLORS[321]["primary"], lw=LW_PRIMARY, label="Seed 321 predicted"),
-        Line2D([0], [0], color=COLORS[321]["secondary"], lw=LW_SECONDARY, label="Seed 321 verified"),
+def plot(g, out, usetex, wide=False):
+    plt.rcParams.update({
+        'font.family': 'serif',
+        'font.serif': ['Computer Modern Roman', 'STIXGeneral', 'DejaVu Serif'] if usetex else ['STIXGeneral', 'DejaVu Serif'],
+        'mathtext.fontset': 'stix', 'text.usetex': usetex,
+        'font.size': 9, 'axes.labelsize': 9,
+        'xtick.labelsize': 8, 'ytick.labelsize': 8,
+        'legend.fontsize': 8, 'axes.linewidth': .6,
+        'axes.spines.top': True, 'axes.spines.right': True,
+        'xtick.major.size': 2.8, 'ytick.major.size': 2.8,
+        'xtick.major.width': .6, 'ytick.major.width': .6,
+        'pdf.fonttype': 42, 'svg.fonttype': 'none', 'savefig.dpi': 600,
+    })
+    # Hue identifies the seed; shade identifies the quantity. All curves solid.
+    colors = {
+        123: ('#0072B2', '#80B6D6'),
+        321: ('#D55E00', '#E9AD80'),
+    }
+    specs = [
+        [('best_predicted_reduction_pct', 'Pred.'),
+         ('best_predicted_verified_reduction_pct', 'Ver.')],
+        [('top10_mean_error_reduction_pp', 'Top 10'),
+         ('mean_error_reduction_pp', 'All')],
     ]
-    ax0.legend(
-        handles=legend_a,
-        loc="upper left",
-        ncol=2,
-        frameon=False,
-        handlelength=2.3,
-        columnspacing=1.2,
-        handletextpad=0.5,
-        borderaxespad=0.4,
-    )
-
-    # -------------------------
-    # Panel (b): signed error
-    # -------------------------
-    ax1.plot(
-        stats123["generation"],
-        stats123["top10_mean_error_pp"],
-        color=COLORS[123]["primary"],
-        linewidth=LW_PRIMARY,
-        solid_capstyle="round",
-        label="Seed 123 top 10",
-    )
-    ax1.plot(
-        stats123["generation"],
-        stats123["all_candidates_mean_error_pp"],
-        color=COLORS[123]["secondary"],
-        linewidth=LW_SECONDARY,
-        solid_capstyle="round",
-        label="Seed 123 all",
-    )
-    ax1.plot(
-        stats321["generation"],
-        stats321["top10_mean_error_pp"],
-        color=COLORS[321]["primary"],
-        linewidth=LW_PRIMARY,
-        solid_capstyle="round",
-        label="Seed 321 top 10",
-    )
-    ax1.plot(
-        stats321["generation"],
-        stats321["all_candidates_mean_error_pp"],
-        color=COLORS[321]["secondary"],
-        linewidth=LW_SECONDARY,
-        solid_capstyle="round",
-        label="Seed 321 all",
-    )
-
-    ax1.axhline(0, color="0.25", linewidth=LW_ZERO, zorder=0)
-
-    ax1.set_ylabel("Error [pp]")
-    ax1.set_xlabel("Generation")
-    set_axis_style(ax1)
-
-    ymin1 = min(
-        stats123["all_candidates_mean_error_pp"].min(),
-        stats123["top10_mean_error_pp"].min(),
-        stats321["all_candidates_mean_error_pp"].min(),
-        stats321["top10_mean_error_pp"].min(),
-        0.0,
-    )
-    ymax1 = max(
-        stats123["all_candidates_mean_error_pp"].max(),
-        stats123["top10_mean_error_pp"].max(),
-        stats321["all_candidates_mean_error_pp"].max(),
-        stats321["top10_mean_error_pp"].max(),
-        0.0,
-    )
-    pad1 = 0.10 * (ymax1 - ymin1 if ymax1 > ymin1 else 1.0)
-    ax1.set_ylim(ymin1 - pad1, ymax1 + pad1)
-
-    ax1.text(
-        0.0, 1.02, "(b)",
-        transform=ax1.transAxes,
-        ha="left", va="bottom",
-        fontsize=LABEL_SIZE, fontweight="bold"
-    )
-
-    legend_b = [
-        Line2D([0], [0], color=COLORS[123]["primary"], lw=LW_PRIMARY, label="Seed 123 top 10"),
-        Line2D([0], [0], color=COLORS[123]["secondary"], lw=LW_SECONDARY, label="Seed 123 all"),
-        Line2D([0], [0], color=COLORS[321]["primary"], lw=LW_PRIMARY, label="Seed 321 top 10"),
-        Line2D([0], [0], color=COLORS[321]["secondary"], lw=LW_SECONDARY, label="Seed 321 all"),
-    ]
-    ax1.legend(
-        handles=legend_b,
-        loc="upper left",
-        ncol=2,
-        frameon=False,
-        handlelength=2.3,
-        columnspacing=1.2,
-        handletextpad=0.5,
-        borderaxespad=0.4,
-    )
-
-    # Shared x-axis ticks
-    generations = np.union1d(
-        stats123["generation"].to_numpy(),
-        stats321["generation"].to_numpy(),
-    )
-    xmin = int(generations.min())
-    xmax = int(generations.max())
-    ax1.set_xlim(xmin, xmax)
-    ax1.margins(x=0)
-
-    # choose sensible generation ticks
-    span = xmax - xmin
-    if span <= 12:
-        step = 2
-    elif span <= 25:
-        step = 5
-    elif span <= 60:
-        step = 10
+    fig, axs = plt.subplots(2, 1, figsize=(516/72.27 if wide else COLUMN_WIDTH, 3.65), sharex=True)
+    fig.subplots_adjust(left=.10 if wide else .18, right=.95, bottom=.12, top=.865, hspace=.60)
+    x0, x1 = int(g.generation.min()), int(g.generation.max())
+    for i, (ax, spec) in enumerate(zip(axs, specs)):
+        # Draw secondary curves first so they do not obscure the primary curves.
+        for j in (1, 0):
+            col, label = spec[j]
+            for seed in (123, 321):
+                q = g.loc[g.seed.eq(seed)].sort_values('generation')
+                ax.plot(q.generation, q[col], color=colors[seed][j], ls='-', lw=1.2,
+                        solid_capstyle='butt', zorder=4-j, clip_on=False)
+        ax.grid(axis='y', color='.90', lw=.4)
+        ax.set_axisbelow(True)
+        ax.tick_params(pad=3)
+        ax.text(0, 1.035, f'({chr(97+i)})', transform=ax.transAxes,
+                va='bottom', ha='left', fontweight='bold', fontsize=8)
+        values = g[[s[0] for s in spec]].to_numpy(float)
+        lo, hi = float(np.nanmin(values)), float(np.nanmax(values))
+        if i == 1:
+            lo, hi = min(lo, 0), max(hi, 0)
+            ax.axhline(0, color='.55', lw=.7, zorder=1)
+        if lo == hi:
+            lo, hi = lo-.5, hi+.5
+        ticks = MaxNLocator(nbins=5, steps=[1, 2, 2.5, 5, 10]).tick_values(lo, hi)
+        ax.set_ylim(ticks[0], ticks[-1]); ax.set_yticks(ticks)
+        ax.yaxis.set_major_formatter(FuncFormatter(lambda y,pos: f'{y:g}'))
+        # One compact two-row legend per panel, with a column for each seed.
+        handles = [Line2D([0], [0], color=colors[seed][j], lw=1.2,
+                          label=f'{seed} {label}')
+                   for seed in (123,321) for j, (_, label) in enumerate(spec)]
+        ax.legend(handles=handles, loc='lower center', bbox_to_anchor=(.56,1.015),
+                  ncol=2, frameon=False, handlelength=1.8, columnspacing=1.1,
+                  handletextpad=.45, borderaxespad=0, labelspacing=.3)
+    axs[0].set_ylabel(r'Reduction [\%]' if usetex else 'Reduction [%]')
+    axs[1].set_ylabel('Signed error [pp]')
+    axs[1].set_xlabel('Generation')
+    if x0 < x1:
+        ticks = MaxNLocator(nbins=5, integer=True, steps=[1,2,5,10]).tick_values(x0,x1)
+        ticks = [int(t) for t in ticks if x0+.08*(x1-x0)<t<x1-.08*(x1-x0)]
+        axs[1].set_xlim(x0,x1); axs[1].set_xticks([x0,*ticks,x1])
     else:
-        step = 20
-
-    xticks = np.arange(xmin, xmax + 1, step)
-    if xticks[-1] != xmax:
-        xticks = np.append(xticks, xmax)
-    ax1.set_xticks(xticks)
-
-    # readable y tick formatting
-    ax0.yaxis.set_major_locator(MaxNLocator(nbins=5))
-    ax1.yaxis.set_major_locator(MaxNLocator(nbins=5))
-    ax0.yaxis.set_major_formatter(FormatStrFormatter("%.1f"))
-    ax1.yaxis.set_major_formatter(FormatStrFormatter("%.1f"))
-
-    fig.subplots_adjust(
-        left=0.14 if not wide else 0.08,
-        right=0.985,
-        top=0.97,
-        bottom=0.11 if not wide else 0.09,
-        hspace=0.28,
-    )
-
-    out_pdf.parent.mkdir(parents=True, exist_ok=True)
-    fig.savefig(out_pdf, bbox_inches="tight")
-    fig.savefig(out_svg, bbox_inches="tight")
-    fig.savefig(out_png, dpi=600, bbox_inches="tight")
+        axs[1].set_xlim(x0-.5,x0+.5); axs[1].set_xticks([x0])
+    axs[0].tick_params(axis='x',length=0,labelbottom=False)
+    for ext in ('pdf','svg','png'):
+        fig.savefig(out / f'f2_ga_convergence_two_runs.{ext}')
     plt.close(fig)
 
-def load_run(run_dir: Path) -> Tuple[pd.DataFrame, Dict[str, str]]:
-    pred_csv = find_surrogate_eval_csv(run_dir)
-    ver_csv = find_verification_csv(run_dir)
 
-    pred_df = pd.read_csv(pred_csv)
-    ver_df = pd.read_csv(ver_csv)
-
-    merged = merge_predicted_and_verified(pred_df, ver_df)
-
-    meta = {
-        "run_dir": str(run_dir),
-        "predicted_csv": str(pred_csv),
-        "verification_csv": str(ver_csv),
-        "n_verified_candidates": str(len(merged)),
-    }
-    return merged, meta
-
-def main() -> None:
-    args = parse_args()
-    out = args.out
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--root', type=Path, default=ROOT)
+    for seed in (123,321):
+        p.add_argument(f'--run{seed}', type=Path)
+        p.add_argument(f'--verified{seed}', type=Path)
+    p.add_argument('--out', type=Path)
+    p.add_argument('--usetex', action='store_true')
+    p.add_argument('--wide', action='store_true', help='Use 516 pt instead of 252 pt width')
+    a = p.parse_args()
+    out = a.out or a.root/'publication_plots'/'f2_two_runs'
+    frames, summaries, states = [], [], []
+    for seed in (123,321):
+        run = resolve_run(a.root, seed, getattr(a,f'run{seed}'))
+        state = read_json(run/'optimization_state.json')
+        if state.get('seed') != seed:
+            raise ValueError(f'Wrong seed in {run}: {state.get("seed")}')
+        d, generations, f0, verified, baseline = load_archive(run, getattr(a,f'verified{seed}'))
+        g = generation_statistics(d, generations, f0, seed)
+        frames.append(g); states.append(state)
+        summaries.append(dict(seed=seed, dataset=str(run), verification_csv=str(verified),
+                              baseline_source=str(baseline), baseline_fitness=f0,
+                              candidates=len(d), completed_generations=len(generations),
+                              empty_generations=g.loc[g.n_candidates.eq(0),'generation'].tolist(),
+                              fewer_than_ten=g.loc[g.n_candidates.lt(10),'generation'].tolist(),
+                              weighted_mean_error_pp=float(np.average(g.loc[g.n_candidates.gt(0),'mean_error_reduction_pp'],weights=g.loc[g.n_candidates.gt(0),'n_candidates']))))
+    if not np.isclose(summaries[0]['baseline_fitness'],summaries[1]['baseline_fitness'],atol=1e-12,rtol=0):
+        raise ValueError('Baseline fitness differs between runs.')
+    for key in ('fitness_version','fitness_settings','reference_sha256','attachment_sha256','baseline_hashes','budget_m'):
+        if key not in states[0] or states[0][key] != states[1].get(key):
+            raise ValueError(f'GA comparability check failed: {key}')
+    for key in ('checkpoint','fixed','baseline','reference','attachments','spatial','floor'):
+        p0,p1 = [s['evaluation_provenance'] for s in states]
+        if key not in p0 or p0[key] != p1.get(key):
+            raise ValueError(f'Surrogate comparability check failed: {key}')
+    for key in ('population_size','elites','immigrants','operator_version','generations'):
+        if states[0].get(key) != states[1].get(key):
+            print(f'NOTE: {key} differs between runs: {states[0].get(key)} vs {states[1].get(key)}')
+    combined = pd.concat(frames, ignore_index=True)
     out.mkdir(parents=True, exist_ok=True)
-
-    run123, meta123 = load_run(args.run123)
-    run321, meta321 = load_run(args.run321)
-
-    stats123 = summarize_run(run123, 123, args.baseline_fitness)
-    stats321 = summarize_run(run321, 321, args.baseline_fitness)
-
-    # Save generation statistics
-    stats123.to_csv(out / "f2_seed123_statistics.csv", index=False)
-    stats321.to_csv(out / "f2_seed321_statistics.csv", index=False)
-
-    combined = pd.concat([stats123, stats321], ignore_index=True)
-    combined.to_csv(out / "f2_generation_statistics.csv", index=False)
-
-    summary = {
-        "baseline_fitness": args.baseline_fitness,
-        "run123": meta123,
-        "run321": meta321,
-        "seed123_generation_range": [
-            int(stats123["generation"].min()),
-            int(stats123["generation"].max()),
-        ],
-        "seed321_generation_range": [
-            int(stats321["generation"].min()),
-            int(stats321["generation"].max()),
-        ],
-        "seed123_best_verified_of_predicted_best_max": float(
-            stats123["verified_of_predicted_best_reduction"].max()
-        ),
-        "seed321_best_verified_of_predicted_best_max": float(
-            stats321["verified_of_predicted_best_reduction"].max()
-        ),
-        "seed123_top10_error_mean": float(stats123["top10_mean_error_pp"].mean()),
-        "seed321_top10_error_mean": float(stats321["top10_mean_error_pp"].mean()),
-    }
-    (out / "f2_summary.json").write_text(json.dumps(summary, indent=2))
-
-    pdf_name = "f2_ga_convergence_two_runs_wide.pdf" if args.wide else "f2_ga_convergence_two_runs.pdf"
-    svg_name = "f2_ga_convergence_two_runs_wide.svg" if args.wide else "f2_ga_convergence_two_runs.svg"
-    png_name = "f2_ga_convergence_two_runs_wide.png" if args.wide else "f2_ga_convergence_two_runs.png"
-
-    make_plot(
-        stats123=stats123,
-        stats321=stats321,
-        out_pdf=out / pdf_name,
-        out_svg=out / svg_name,
-        out_png=out / png_name,
-        wide=args.wide,
-    )
-
-    print("Wrote:")
-    print(out / pdf_name)
-    print(out / svg_name)
-    print(out / png_name)
-    print(out / "f2_seed123_statistics.csv")
-    print(out / "f2_seed321_statistics.csv")
-    print(out / "f2_generation_statistics.csv")
-    print(out / "f2_summary.json")
+    combined.to_csv(out/'f2_generation_statistics.csv', index=False)
+    for seed,g in zip((123,321),frames):
+        g.to_csv(out/f'f2_seed{seed}_statistics.csv',index=False)
+    (out/'f2_summary.json').write_text(json.dumps(dict(runs=summaries,
+        grouping='new unique candidates by first surrogate evaluation generation',
+        best_policy='highest predicted within generation, ties by config_hash; same candidate verified',
+        top10_policy='ten highest predicted within generation; missing if fewer than ten',
+        error_units='percentage points of baseline-relative insufficiency reduction; predicted minus verified'),indent=2)+'\n')
+    plot(combined,out,a.usetex,a.wide)
+    print(f'Output: {out}')
 
 
-if __name__ == "__main__":
+if __name__ == '__main__':
     main()
