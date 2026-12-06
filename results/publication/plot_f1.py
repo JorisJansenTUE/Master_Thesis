@@ -1,5 +1,6 @@
 """Screening regret and recall@10, using matched held-out fitness records."""
 import argparse
+import csv
 import hashlib
 import json
 from pathlib import Path
@@ -8,15 +9,13 @@ import pandas as pd
 import matplotlib
 matplotlib.use('Agg')
 import matplotlib.pyplot as plt
-from matplotlib.ticker import FixedLocator, FixedFormatter, NullLocator
+from matplotlib.ticker import FixedLocator, FixedFormatter, NullLocator, MaxNLocator, FuncFormatter
 
 TAG='tt_delay_trial08_added'
 METHODS={'TT':'Travel time','ACC':'Direct accessibility','FIT':'Direct fitness','UD':'UD'}
 COLORS={'TT':'#377EB8','ACC':'#EF8A32','FIT':'#39965C','UD':'#777777'}
-STYLES={'TT':'-','ACC':'--','FIT':'-.','UD':':'}
-PLOT_METHODS=(*METHODS, 'Oracle')
-COLORS['Oracle']='#222222'
-STYLES['Oracle']=(0,(5,2,1,2))
+STYLES={'TT':'-','ACC':'-','FIT':'-','UD':'-.'}
+PLOT_METHODS=tuple(METHODS)
 COLUMN_WIDTH=252/72.27
 
 
@@ -66,7 +65,7 @@ def screening(d,b):
     true=np.argsort(-y,kind='stable'); top10=true[:10]; best=y.max()
     pieces=[]
     for method in PLOT_METHODS:
-        order=true if method=='Oracle' else np.argsort(-d[METHODS[method]].to_numpy(float),kind='stable')
+        order=np.argsort(-d[METHODS[method]].to_numpy(float),kind='stable')
         cum=np.maximum.accumulate(y[order]); regret=best-cum
         recall=np.cumsum(np.isin(order,top10))/10
         pieces.append(pd.DataFrame(dict(method=method,k=k,best_verified_fitness=cum,
@@ -77,40 +76,106 @@ def screening(d,b):
 def plot(curves,out,name,usetex):
     plt.rcParams.update({'font.family':'serif','font.serif':['Computer Modern Roman','STIXGeneral','DejaVu Serif'] if usetex else ['STIXGeneral','DejaVu Serif'],
         'mathtext.fontset':'stix','text.usetex':usetex,'font.size':9,'axes.labelsize':9,'xtick.labelsize':8,'ytick.labelsize':8,
-        'legend.fontsize':8,'axes.linewidth':.65,'axes.spines.top':True,'axes.spines.right':True,
-        'pdf.fonttype':42,'svg.fonttype':'none','savefig.dpi':600})
-    fig,axs=plt.subplots(2,1,figsize=(COLUMN_WIDTH,3.8),sharex=True)
-    fig.subplots_adjust(left=.23,right=.965,bottom=.115,top=.88,hspace=.12)
+        'legend.fontsize':8,'axes.linewidth':.6,'axes.spines.top':True,'axes.spines.right':True,
+        'pdf.fonttype':42,'svg.fonttype':'none','savefig.dpi':600,
+        'xtick.major.size':2.8,'ytick.major.size':2.8,'xtick.major.width':.6,'ytick.major.width':.6})
+    fig,axs=plt.subplots(2,1,figsize=(COLUMN_WIDTH,3.35),sharex=True)
+    fig.subplots_adjust(left=.18,right=.94,bottom=.135,top=.855,hspace=.25)
     n=int(curves.k.max())
-    for method in ('Oracle', *METHODS):
-        d=curves[curves.method==method]
+    visible=curves[curves.method.isin(PLOT_METHODS)]
+
+    # Solid colored surrogates, a neutral dash-dot analytical benchmark.
+    # Plot the reference behind the measured curves, with no competing dashes.
+    for ax in axs:
+        ax.set_xscale('log')
+        ax.set_xlim(1,n)
+        ax.margins(x=0)
+        ax.grid(axis='y',which='major',color='.90',lw=.45)
+        ax.set_axisbelow(True)
+        ax.axvline(80,color='.72',ls='-',lw=.85,zorder=1)
+        ax.tick_params(axis='both',which='major',pad=3)
+        # Keep the boundary curves visible when they coincide with y=0 or y=1.
+        for spine in ax.spines.values():
+            spine.set_zorder(2)
+
+    for method in ('UD','ACC','FIT','TT'):
+        d=visible[visible.method==method].sort_values('k')
         for ax,metric in zip(axs,('regret_insufficiency_pp','recall_at_10')):
-            ax.step(d.k,d[metric],where='post',color=COLORS[method],ls=STYLES[method],lw=1.1 if method=='Oracle' else 1.3,label=method,
-                    zorder=2 if method=='Oracle' else 3)
+            ax.step(d.k,d[metric],where='post',color=COLORS[method],
+                    ls=STYLES[method],lw=1.35 if method=='UD' else 1.55,
+                    label=method,zorder=4 if method=='TT' else 3,
+                    solid_capstyle='butt',dash_capstyle='butt',clip_on=False)
+
     for i,ax in enumerate(axs):
-        ax.set_xscale('log');ax.set_xlim(1,n*1.03)
-        ax.grid(True,which='major',color='.87',lw=.45);ax.set_axisbelow(True)
-        ax.axvline(80,color='.35',ls='--',lw=.75,zorder=1)
-        ax.text(.035,.94,f'({chr(97+i)})',transform=ax.transAxes,va='top',fontweight='bold',bbox=dict(facecolor='white',edgecolor='none',pad=.6))
-    axs[0].set_ylabel('Insufficiency\nreduction regret [pp]')
-    ymax=max(float(curves.regret_insufficiency_pp.max())*1.07,1e-6)
-    axs[0].set_ylim(-.04*ymax,ymax)
-    axs[0].set_yticks([t for t in axs[0].get_yticks() if 0<=t<=ymax])
-    axs[0].text(80,.96,'80',transform=axs[0].get_xaxis_transform(),ha='center',va='top',fontsize=8,bbox=dict(facecolor='white',edgecolor='none',pad=.5))
-    axs[1].set_ylabel(r'Recall@10');axs[1].set_ylim(-.025,1.04);axs[1].set_yticks([0,.25,.5,.75,1])
-    axs[1].set_xlabel('Retained intervention sets')
-    ticks=[1,10,80,1000,n];axs[1].xaxis.set_major_locator(FixedLocator(ticks));axs[1].xaxis.set_major_formatter(FixedFormatter([str(x) for x in ticks]));axs[1].xaxis.set_minor_locator(NullLocator())
+        ax.text(0,1.025,f'({chr(97+i)})',transform=ax.transAxes,
+                va='bottom',ha='left',fontweight='bold',fontsize=8)
+
+    # Zero is the lower axis boundary. The upper limit is a major tick too.
+    ymax=float(visible.regret_insufficiency_pp.max())
+    if ymax<=0:
+        ymax=1.0
+    locator=MaxNLocator(nbins=5,steps=[1,2,2.5,5,10])
+    yticks=locator.tick_values(0,ymax)
+    yticks=yticks[yticks>=0]
+    axs[0].set_ylim(0,yticks[-1])
+    axs[0].set_yticks(yticks)
+    axs[0].set_ylabel('Regret [pp]')
+    axs[0].yaxis.set_major_formatter(FuncFormatter(lambda x,pos: f'{x:g}'))
+
+    axs[1].set_ylim(0,1)
+    axs[1].set_yticks([0,.25,.5,.75,1])
+    axs[1].set_ylabel('Top-10 recall')
+    axs[1].yaxis.set_major_formatter(FuncFormatter(lambda x,pos: f'{x:g}'))
+    axs[1].set_xlabel('Retained intervention sets',labelpad=5)
+
+    # Label the actual shortlist threshold; 80 replaces 100 to avoid crowding.
+    # The first and last ticks coincide exactly with the edges in every panel.
+    ticks=sorted({1,n,*[k for k in (10,80,1000) if 1<k<n]})
+    axs[1].xaxis.set_major_locator(FixedLocator(ticks))
+    axs[1].xaxis.set_major_formatter(FixedFormatter([str(x) for x in ticks]))
+    axs[1].xaxis.set_minor_locator(NullLocator())
+    axs[0].tick_params(axis='x',length=0,labelbottom=False)
+
     handles,labels=axs[0].get_legend_handles_labels()
     legend=dict(zip(labels,handles))
-    fig.legend([legend[m] for m in PLOT_METHODS],PLOT_METHODS,ncol=5,loc='upper center',bbox_to_anchor=(.55,.99),frameon=False,columnspacing=.7,handlelength=1.5,handletextpad=.4)
-    for ext in ('pdf','svg','png'):fig.savefig(out/f'{name}.{ext}')
+    fig.legend([legend[m] for m in PLOT_METHODS],PLOT_METHODS,
+               ncol=4,loc='upper center',bbox_to_anchor=(.56,.985),
+               frameon=False,columnspacing=1.2,handlelength=2.0,
+               handletextpad=.45,borderaxespad=0)
+    for ext in ('pdf','svg','png'):
+        fig.savefig(out/f'{name}.{ext}')
     plt.close(fig)
 
 
+def replot(source,out,usetex):
+    # Use the exact numerical curves already exported by the audited original script.
+    out.mkdir(parents=True,exist_ok=False)
+    for name,n in [('combined',6280),('low',3173),('high',3107)]:
+        f=source/f'f1_{name}_curves.csv'
+        d=pd.read_csv(f)
+        assert set(PLOT_METHODS)<=set(d.method)<=set(PLOT_METHODS)|{'Oracle'},f
+        for method in PLOT_METHODS:
+            q=d[d.method==method].sort_values('k')
+            assert np.array_equal(q.k,np.arange(1,n+1)),(name,method)
+            r=q.regret_insufficiency_pp.to_numpy(float); c=q.recall_at_10.to_numpy(float)
+            assert np.isfinite(r).all() and np.isfinite(c).all()
+            assert (r>=-1e-10).all() and (np.diff(r)<=1e-10).all() and abs(r[-1])<=1e-10
+            assert (c>=0).all() and (c<=1).all() and (np.diff(c)>=-1e-10).all() and c[-1]==1
+        plot(d,out,f'f1_{name}',usetex)
+        # Preserve the original numeric strings; omit the unused oracle rows.
+        with f.open(newline='') as src, (out/f.name).open('w',newline='') as dst:
+            reader=csv.DictReader(src)
+            writer=csv.DictWriter(dst,fieldnames=reader.fieldnames)
+            writer.writeheader()
+            writer.writerows(row for row in reader if row['method'] in PLOT_METHODS)
+    print('PASS: replotted existing numerical curves:',out)
+
 def main():
     p=argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--root',type=Path,default=Path.home()/'locarno_ETH_Model');p.add_argument('--out',type=Path,default=None);p.add_argument('--ud-root',type=Path,default=None,help='Optional directory containing internal/ and external/ UD outputs');p.add_argument('--usetex',action='store_true');a=p.parse_args()
-    if a.out is None: a.out=a.root/'publication_plots'/'f1'
+    p.add_argument('--root',type=Path,default=Path.home()/'locarno_ETH_Model');p.add_argument('--out',type=Path,default=None);p.add_argument('--ud-root',type=Path,default=None,help='Optional directory containing internal/ and external/ UD outputs');p.add_argument('--usetex',action='store_true');p.add_argument('--curves-dir',type=Path,help='Replot previously exported F1 curves without repeating input audit');a=p.parse_args()
+    if a.out is None: a.out=a.root/'publication_plots'/'f1_final'
+    if a.curves_dir is not None:
+        replot(a.curves_dir,a.out,a.usetex);return
     v3=a.root/'gnn_training_tt_delay_expanded_v3';ext=a.root/'gnn_training_tt_delay_trial08_seed123_test'
     lo,c1,b1,fp1=load(v3,v3,'internal',3173,a.ud_root);hi,c2,b2,fp2=load(v3,ext,'external',3107,a.ud_root)
     for key in ('fitness_version','settings','truth_policy','floor','reference_sha256','mask_sha256','checkpoint_sha256'):
