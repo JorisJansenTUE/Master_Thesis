@@ -201,7 +201,7 @@ def plot(g, out, usetex, wide=False):
         ax.yaxis.set_major_formatter(FuncFormatter(lambda y,pos: f'{y:g}'))
         # Conventional legend; order groups entries by seed.
         handles = [Line2D([0], [0], color=colors[seed][j], lw=1.2,
-                          solid_capstyle='butt', label=f'{seed}: {label.lower()}')
+                          solid_capstyle='butt', label=f'Run {1 if seed == 123 else 2} – {"All" if label == "All candidates" else label}')
                    for seed in (123, 321) for j, (_, label) in enumerate(spec)]
         legend = ax.legend(handles=handles, loc='lower right' if i == 0 else 'upper right',
                            ncol=1, frameon=True, fancybox=False, shadow=False,
