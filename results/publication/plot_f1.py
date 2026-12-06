@@ -14,7 +14,7 @@ from matplotlib.ticker import FixedLocator, FixedFormatter, NullLocator, MaxNLoc
 TAG='tt_delay_trial08_added'
 METHODS={'TT':'Travel time','ACC':'Direct accessibility','FIT':'Direct fitness','UD':'UD'}
 COLORS={'TT':'#377EB8','ACC':'#EF8A32','FIT':'#39965C','UD':'#777777'}
-STYLES={'TT':'-','ACC':'-','FIT':'-','UD':'-.'}
+STYLES={'TT':'-','ACC':'-','FIT':'-','UD':'.'}
 PLOT_METHODS=tuple(METHODS)
 COLUMN_WIDTH=252/72.27
 
@@ -90,9 +90,9 @@ def plot(curves,out,name,usetex):
         ax.set_xscale('log')
         ax.set_xlim(1,n)
         ax.margins(x=0)
-        ax.grid(axis='y',which='major',color='.90',lw=.45)
+        ax.grid(axis='y',which='major',color='.90',lw=.4)
         ax.set_axisbelow(True)
-        ax.axvline(80,color='.72',ls='-',lw=.85,zorder=1)
+        ax.axvline(80,color='.72',ls='-',lw=.7,zorder=1)
         ax.tick_params(axis='both',which='major',pad=3)
         # Keep the boundary curves visible when they coincide with y=0 or y=1.
         for spine in ax.spines.values():
@@ -102,7 +102,7 @@ def plot(curves,out,name,usetex):
         d=visible[visible.method==method].sort_values('k')
         for ax,metric in zip(axs,('regret_insufficiency_pp','recall_at_10')):
             ax.step(d.k,d[metric],where='post',color=COLORS[method],
-                    ls=STYLES[method],lw=1.35 if method=='UD' else 1.55,
+                    ls=STYLES[method],lw=1.2,
                     label=method,zorder=4 if method=='TT' else 3,
                     solid_capstyle='butt',dash_capstyle='butt',clip_on=False)
 
