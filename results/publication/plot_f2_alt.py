@@ -68,7 +68,7 @@ plt.rcParams.update({
 # -----------------------------
 ROOT = Path.home() / "locarno_ETH_Model"
 DEFAULT_RUN123 = ROOT / "GA_surrogate" / "tt_v3_50km_seed123_parallel"
-DEFAULT_RUN321 = ROOT / "GA_surrogate" / "tt_v3_50km_seed321_parallel"
+DEFAULT_RUN321 = ROOT / "GA_surrogate" / "tt_v3_50km_seed321_fast"
 DEFAULT_OUT = ROOT / "publication_plots" / "f2_two_runs"
 
 DEFAULT_BASELINE_FITNESS = 0.895550672348684
