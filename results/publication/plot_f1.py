@@ -14,7 +14,7 @@ from matplotlib.ticker import FixedLocator, FixedFormatter, NullLocator, MaxNLoc
 TAG='tt_delay_trial08_added'
 METHODS={'TT':'Travel time','ACC':'Direct accessibility','FIT':'Direct fitness','UD':'UD'}
 COLORS={'TT':'#377EB8','ACC':'#EF8A32','FIT':'#39965C','UD':'#777777'}
-STYLES={'TT':'-','ACC':'-','FIT':'-','UD':'.'}
+STYLES={'TT':'-','ACC':'-','FIT':'-','UD':':'}
 PLOT_METHODS=tuple(METHODS)
 COLUMN_WIDTH=252/72.27
 
