@@ -246,6 +246,10 @@ def args():
                    help='Override default main-paper pair A1 A3')
     p.add_argument('--network-extent', nargs=4, type=float, metavar=('XMIN','YMIN','XMAX','YMAX'),
                    help='Optional shared intervention-map bounds in EPSG:2056; hexagon extent is never changed')
+    p.add_argument('--extent-layer', type=Path, help='QGIS extent polygon file; reprojected to EPSG:2056')
+    p.add_argument('--water', type=Path, help='Optional water polygon GeoPackage (one layer) or other vector file')
+    p.add_argument('--water-layer', help='Optional layer name inside water GeoPackage')
+    p.add_argument('--water-source', help='Water data source and release for provenance')
     p.add_argument('--weighted-limit', type=float, help='Override symmetric colour limit in milli-pp')
     p.add_argument('--usetex', action='store_true', help='Use LaTeX if installed; default STIX serif/mathtext')
     return p.parse_args()
@@ -382,9 +386,9 @@ def intervention_extent(maps, override=None):
         xs.extend(mid.x); ys.extend(mid.y); weights.extend(lines.length_m)
     weights = np.asarray(weights, float)
     require(np.isfinite(weights).all() and (weights>0).all(), 'Invalid intervention lengths')
-    lo = np.array([weighted_quantile(xs,weights,.05),weighted_quantile(ys,weights,.05)])
-    hi = np.array([weighted_quantile(xs,weights,.95),weighted_quantile(ys,weights,.95)])
-    pad = np.maximum(.05*(hi-lo), 150.)
+    lo = np.array([weighted_quantile(xs,weights,.10),weighted_quantile(ys,weights,.10)])
+    hi = np.array([weighted_quantile(xs,weights,.90),weighted_quantile(ys,weights,.90)])
+    pad = np.maximum(.025*(hi-lo), 100.)
     return tuple(np.r_[lo-pad,hi+pad])
 
 
@@ -422,8 +426,22 @@ def outline(ax, grid, muni):
     gpd.GeoSeries([study_area(grid)], crs=grid.crs).boundary.plot(ax=ax,color='#929ba2',lw=.45,zorder=7)
 
 
-def network_map(ax, grid, streets, lines, muni, bounds, decorate):
-    gpd.GeoSeries([study_area(grid)], crs=grid.crs).plot(ax=ax, color='#f6f6f6', lw=0,zorder=1)
+def read_polygon_layer(path, layer=None):
+    g = gpd.read_file(path, **({'layer': layer} if layer else {}))
+    require(g.crs is not None, f'Missing CRS: {path}')
+    g = g.to_crs('EPSG:2056')
+    g = g.loc[g.geometry.notna() & ~g.geometry.is_empty].copy()
+    require(not g.empty and g.geom_type.isin(['Polygon','MultiPolygon']).all(),
+            f'Expected nonempty polygon geometries: {path}')
+    require(g.geometry.is_valid.all(), f'Invalid polygon geometry: {path}')
+    return g
+
+
+def network_map(ax, grid, streets, lines, water, bounds, decorate):
+    # No project polygon or municipality outlines in intervention detail maps.
+    ax.set_facecolor('white')
+    if water is not None and not water.empty:
+        water.plot(ax=ax, color='#e5eff5', edgecolor='none', zorder=1)
     # Street centre-lines reconstructed from the original MATSim endpoints.
     ax.add_collection(LineCollection([list(g.coords) for g in streets.geometry],
                                     colors='#c2c6c9',linewidths=.28,zorder=2))
@@ -435,7 +453,6 @@ def network_map(ax, grid, streets, lines, muni, bounds, decorate):
         if len(d):
             ax.add_collection(LineCollection([list(g.coords) for g in d.geometry],
                                             colors=c,linewidths=1.05,zorder=4,capstyle='round'))
-    outline(ax, grid, muni)
     frame(ax,bounds,decorate)
 
 
@@ -451,8 +468,8 @@ def save(a, fig, stem):
 # Display 0.001 pp rather than tiny decimals in pp.
 # Robust clipping affects colour only; all numeric summaries retain full values.
 METRICS = {
-    'weighted': dict(factor=1000., label='Contribution to fitness gain per hexagon [0.001 pp]',
-                     worse='Increased insufficiency', better='Reduced insufficiency', suffix='improvement_pp'),
+    'weighted': dict(factor=1000., label='Contribution to reduction in accessibility insufficiency [0.001 pp]',
+                     worse='Higher insufficiency', better='Lower insufficiency', suffix='improvement_pp'),
     'jobs': dict(factor=1., label='Change in jobs reachable within 20 min [jobs]',
                  worse='Fewer jobs', better='More jobs', suffix='jobs_change'),
     'local': dict(factor=100., label='Local reduction in insufficiency [pp]',
@@ -524,17 +541,17 @@ def text_inches(fig, x, y, s, **kw):
     return fig.text(x/fw, y/fh, s, **kw)
 
 
-def intervention_handles(muni):
+def intervention_handles(water):
     handles = [Line2D([0],[0], color=c, lw=1.8, label=l) for l,c in TYPES.values()]
     handles.append(Line2D([0],[0], color='#c2c6c9', lw=1., label='Other streets'))
-    if muni is not None:
-        handles.append(Line2D([0],[0],color='#8b9196',lw=.7,ls=':',label='Municipality boundary'))
+    if water is not None and not water.empty:
+        handles.append(Patch(facecolor='#e5eff5',edgecolor='none',label='Water'))
     return handles
 
 
-def network_legend(fig, x, y, muni, ncol=1):
+def network_legend(fig, x, y, water, ncol=1):
     fw,fh = fig.get_size_inches()
-    fig.legend(handles=intervention_handles(muni), loc='center',
+    fig.legend(handles=intervention_handles(water), loc='center',
                bbox_to_anchor=(x/fw,y/fh), ncol=ncol, frameon=True,
                facecolor='white', edgecolor='#b8b8b8', framealpha=1.,
                handlelength=1.6, columnspacing=.9, handletextpad=.5,
@@ -567,7 +584,8 @@ def heat_legend(fig, kind, limits):
     cb.ax.tick_params(labelsize=8, length=2, pad=2)
     cb.outline.set_linewidth(.5)
     met=METRICS[kind]
-    text_inches(fig,w/2,.84,met['label']+' (asinh scale)',ha='center',va='center',fontsize=8)
+    text_inches(fig,w/2,.84,met['label'],ha='center',va='center',fontsize=8)
+    text_inches(fig,w-.10,.075,'asinh colour scale',ha='right',va='center',fontsize=7,color='#555555')
     text_inches(fig,x,.66,met['worse'],ha='left',va='center',fontsize=8,color='#9b410b')
     text_inches(fig,w/2,.66,'No change',ha='center',va='center',fontsize=8)
     text_inches(fig,x+bw,.66,met['better'],ha='right',va='center',fontsize=8,color='#174d80')
@@ -611,9 +629,9 @@ def appendix(a, item, record, hex_bounds, net_bounds, muni, kind, limits):
     title=f'A{record["alternative"]}: {record["budget_km"]:.2f} km, {record["gain_pp"]:+.3f} pp fitness gain'
     text_inches(fig,w/2,h-.055,title,ha='center',va='top',fontsize=10)
     panel_heading(fig,w/2,net_bottom+nh+.045,'a','Road-space interventions')
-    network_map(ax_inches(fig,(w-nw)/2,net_bottom,nw,nh),grid,streets,lines,muni,net_bounds,True)
+    network_map(ax_inches(fig,(w-nw)/2,net_bottom,nw,nh),grid,streets,lines,a.water_geometry,net_bounds,True)
     zoom_note(fig,w/2,net_bottom-.10,lines,net_bounds)
-    network_legend(fig,w/2,legend_y,muni,ncol=3)
+    network_legend(fig,w/2,legend_y,a.water_geometry,ncol=3)
     for j,(m,label) in enumerate(MODES.items()):
         x=margin+j*(mw+gap)
         col=f'{m}_{METRICS[kind]["suffix"]}'
@@ -644,14 +662,14 @@ def main_pair(a, maps, records, pair, hex_bounds, net_bounds, muni, limits):
         text_inches(fig,x+cw/2,h-.055,f'A{i}: {r["budget_km"]:.2f} km, {r["gain_pp"]:+.3f} pp',
                     ha='center',va='top',fontsize=10)
         panel_heading(fig,x+cw/2,net_bottom+nh+.045,chr(97+j),'Road-space interventions')
-        network_map(ax_inches(fig,x,net_bottom,cw,nh),grid,streets,lines,muni,net_bounds,j==0)
+        network_map(ax_inches(fig,x,net_bottom,cw,nh),grid,streets,lines,a.water_geometry,net_bounds,j==0)
         zoom_note(fig,x+cw/2,net_bottom-.10,lines,net_bounds)
         for k,m in enumerate(('bike','pt')):
             xm=x+k*(mw+innergap)
             col=f'{m}_improvement_pp'
             hex_map(ax_inches(fig,xm,bottom,mw,mh),grid,col,'weighted',limits,muni,hex_bounds)
             panel_heading(fig,xm+mw/2,modal_top+.055,chr(99+2*j+k),MODES[m],float(grid[col].sum()))
-    network_legend(fig,w/2,legend_y,muni,ncol=3)
+    network_legend(fig,w/2,legend_y,a.water_geometry,ncol=3)
     heat_legend(fig,'weighted',limits)
     save(a,fig,'F4_main')
 
@@ -665,7 +683,24 @@ def main():
         'pdf.fonttype':42,'ps.fonttype':42,'svg.fonttype':'none','savefig.facecolor':'white'})
     maps, records, state, pairs=load(a)
     bounds=shared_extent(maps)
-    net_bounds=intervention_extent(maps,a.network_extent)
+    # Optional files can be placed in publication_plots for reproducible default runs.
+    extent_file = a.extent_layer or (a.output/'f4_extent.gpkg' if (a.output/'f4_extent.gpkg').is_file() and a.network_extent is None else None)
+    require(not (a.network_extent is not None and a.extent_layer is not None),
+            'Choose --network-extent or --extent-layer, not both')
+    override = a.network_extent
+    if extent_file is not None:
+        override = read_polygon_layer(extent_file).total_bounds
+    net_bounds=intervention_extent(maps,override)
+    require(box(*net_bounds).intersects(box(*bounds)), 'Network extent does not intersect the study area')
+    water_file = a.water or (a.output/'f4_water.gpkg' if (a.output/'f4_water.gpkg').is_file() else None)
+    require(not a.water_layer or water_file is not None, '--water-layer requires a water file')
+    a.water_geometry = None
+    if water_file is not None:
+        water = read_polygon_layer(water_file,a.water_layer)
+        a.water_geometry = gpd.clip(water,box(*net_bounds))
+        if a.water_geometry.empty:
+            print('Warning: supplied water layer does not intersect network extent',flush=True)
+    print('Network extent (EPSG:2056):', *net_bounds, flush=True)
     for (_,_,lines),record in zip(maps,records):
         record['network_visible_length_pct']=100*visible_length(lines,net_bounds)/lines.length_m.sum()
     pd.DataFrame(records).to_csv(a.output/'F4_portfolio_summary.csv',index=False)
@@ -680,7 +715,10 @@ def main():
     settings=dict(seed=int(state['seed']),strategy=STRATEGY,portfolio_cap=.85,portfolio_size=5,
         crs='EPSG:2056',extent=list(bounds),hexagon_extent=list(bounds),
         intervention_extent=list(net_bounds),
-        intervention_extent_rule='manual override' if a.network_extent else 'Pooled length-weighted 5th–95th percentiles of intervention segment midpoints plus 5% padding (minimum 150 m); peripheral interventions may be outside the detail view.',
+        intervention_extent_rule='QGIS polygon bounds' if extent_file else 'manual override' if a.network_extent else 'Pooled length-weighted 10th–90th percentiles of intervention segment midpoints plus 2.5% padding (minimum 100 m); peripheral interventions may be outside the detail view.',
+        extent_file=str(extent_file) if extent_file else None, extent_file_sha256=sha(extent_file) if extent_file else None,
+        water_file=str(water_file) if water_file else None, water_sha256=sha(water_file) if water_file else None,
+        water_layer=a.water_layer, water_source=a.water_source,
         visible_length_pct={str(r['alternative']):r['network_visible_length_pct'] for r in records},
         main_modes=['bike','pt'],appendix_modes=list(MODES),main_pair=list(pair),main_pair_jaccard=chosen['jaccard'],
         main_pair_rule='A1 and A3 chosen for comparison of high-quality allocations at different intervention lengths' if not a.pair else 'manual override',
