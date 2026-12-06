@@ -21,9 +21,9 @@ import matplotlib.pyplot as plt
 from matplotlib.collections import LineCollection
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
-from matplotlib.colors import LinearSegmentedColormap, Normalize
+from matplotlib.colors import LinearSegmentedColormap, Normalize, AsinhNorm
 from matplotlib.cm import ScalarMappable
-from shapely.geometry import LineString
+from shapely.geometry import LineString, box
 import geopandas as gpd
 import numpy as np
 import pandas as pd
@@ -238,12 +238,14 @@ def args():
     p.add_argument('--verification', type=Path, help='Override verification directory (e.g. scratch copy)')
     p.add_argument('--origins', type=Path, help='Default: spatial_dir/origins.gpkg from GA state')
     p.add_argument('--municipalities', type=Path, help='Optional polygon layer, with CRS')
-    p.add_argument('--output', type=Path, default=BASE.parent/'publication_plots'/'f4')
+    p.add_argument('--output', type=Path, default=BASE.parent/'publication_plots/f4')
     p.add_argument('--formats', nargs='+', choices=['pdf', 'svg', 'png'], default=['pdf', 'svg', 'png'])
     p.add_argument('--appendix-metric', choices=['weighted','jobs','local','all'], default='weighted',
                    help='Weighted insufficiency by default; optional job gains or local insufficiency maps')
     p.add_argument('--pair', nargs=2, type=int, choices=range(1,6), metavar=('A','B'),
-                   help='Override the automatically selected least-similar pair of alternatives')
+                   help='Override default main-paper pair A1 A3')
+    p.add_argument('--network-extent', nargs=4, type=float, metavar=('XMIN','YMIN','XMAX','YMAX'),
+                   help='Optional shared intervention-map bounds in EPSG:2056; hexagon extent is never changed')
     p.add_argument('--weighted-limit', type=float, help='Override symmetric colour limit in milli-pp')
     p.add_argument('--usetex', action='store_true', help='Use LaTeX if installed; default STIX serif/mathtext')
     return p.parse_args()
@@ -350,24 +352,52 @@ def load(a):
 
 
 def shared_extent(maps):
+    """Full hexagon extent, identical for all modal maps; no origin is cropped."""
+    bounds = np.asarray([grid.total_bounds for grid, _, _ in maps])
+    lo, hi = bounds[:, :2].min(axis=0), bounds[:, 2:].max(axis=0)
+    pad = .018*(hi-lo)
+    return tuple(np.r_[lo-pad, hi+pad])
+
+
+def weighted_quantile(values, weights, quantiles):
+    order = np.argsort(values)
+    values, weights = np.asarray(values)[order], np.asarray(weights)[order]
+    return np.interp(quantiles, (np.cumsum(weights)-.5*weights)/weights.sum(), values)
+
+
+def intervention_extent(maps, override=None):
+    """Shared urban detail; ignore isolated peripheral links when setting the view.
+
+    Pool the five alternatives, using budget length as weights. Quantiles of
+    segment midpoints are used for zoom only, not for any fitness calculation.
     """
-    Shared focused extent for publication maps:
-    use intervention geometries as the anchor, then add a modest buffer.
-    This avoids showing large empty peripheral areas.
-    """
-    line_bounds = np.asarray([lines.total_bounds for _, _, lines in maps])
-    lo = line_bounds[:, :2].min(axis=0)
-    hi = line_bounds[:, 2:].max(axis=0)
+    if override is not None:
+        x0,y0,x1,y1 = map(float, override)
+        require(np.isfinite([x0,y0,x1,y1]).all() and x1>x0 and y1>y0,
+                'Invalid intervention bounds')
+        return x0,y0,x1,y1
+    xs, ys, weights = [], [], []
+    for _, _, lines in maps:
+        mid = lines.geometry.interpolate(.5, normalized=True)
+        xs.extend(mid.x); ys.extend(mid.y); weights.extend(lines.length_m)
+    weights = np.asarray(weights, float)
+    require(np.isfinite(weights).all() and (weights>0).all(), 'Invalid intervention lengths')
+    lo = np.array([weighted_quantile(xs,weights,.05),weighted_quantile(ys,weights,.05)])
+    hi = np.array([weighted_quantile(xs,weights,.95),weighted_quantile(ys,weights,.95)])
+    pad = np.maximum(.05*(hi-lo), 150.)
+    return tuple(np.r_[lo-pad,hi+pad])
 
-    dx, dy = hi[0] - lo[0], hi[1] - lo[1]
 
-    # smaller padding than before
-    pad_x = max(0.08 * dx, 600)
-    pad_y = max(0.08 * dy, 600)
+def visible_length(lines, bounds):
+    """Approximate budget length in the zoom, apportioned by clipped chord length."""
+    region = box(*bounds)
+    lengths = lines.geometry.length.to_numpy(float)
+    inside = lines.geometry.intersection(region).length.to_numpy(float)
+    frac = np.divide(inside, lengths, out=np.zeros_like(inside), where=lengths>0)
+    if np.any(lengths==0):
+        frac[lengths==0] = lines.geometry[lengths==0].intersects(region).to_numpy(float)
+    return float(np.sum(np.clip(frac,0,1)*lines.length_m.to_numpy(float)))
 
-    x0, y0, x1, y1 = lo[0] - pad_x, lo[1] - pad_y, hi[0] + pad_x, hi[1] + pad_y
-
-    return (x0, y0, x1, y1)
 
 def frame(ax, bounds, decorate=False):
     x0, y0, x1, y1 = bounds
@@ -399,12 +429,12 @@ def network_map(ax, grid, streets, lines, muni, bounds, decorate):
                                     colors='#c2c6c9',linewidths=.28,zorder=2))
     display = lines.drop_duplicates(['segment_id','intervention_type'])
     ax.add_collection(LineCollection([list(g.coords) for g in display.geometry],
-                                    colors='white',linewidths=1.35,zorder=3))
+                                    colors='white',linewidths=1.45,zorder=3))
     for typ, (_, c) in TYPES.items():
         d = display.loc[display.intervention_type.eq(typ)]
         if len(d):
             ax.add_collection(LineCollection([list(g.coords) for g in d.geometry],
-                                            colors=c,linewidths=.85,zorder=4,capstyle='round'))
+                                            colors=c,linewidths=1.05,zorder=4,capstyle='round'))
     outline(ax, grid, muni)
     frame(ax,bounds,decorate)
 
@@ -417,34 +447,26 @@ def save(a, fig, stem):
 
 
 
-# Use one shared signed scale for the weighted maps (all modes and totals,
-# all five alternatives). Display 0.001 pp rather than tiny decimals in pp.
+# Shared signed scale for the modal maps across all five alternatives.
+# Display 0.001 pp rather than tiny decimals in pp.
 # Robust clipping affects colour only; all numeric summaries retain full values.
 METRICS = {
-    'weighted': dict(factor=1000., label='Change in accessibility insufficiency contribution [0.001 pp]', 
-                 worse='Higher insufficiency', better='Lower insufficiency', suffix='improvement_pp'),
+    'weighted': dict(factor=1000., label='Contribution to fitness gain per hexagon [0.001 pp]',
+                     worse='Increased insufficiency', better='Reduced insufficiency', suffix='improvement_pp'),
     'jobs': dict(factor=1., label='Change in jobs reachable within 20 min [jobs]',
                  worse='Fewer jobs', better='More jobs', suffix='jobs_change'),
     'local': dict(factor=100., label='Local reduction in insufficiency [pp]',
-                  worse='More insufficiency', better='Less insufficiency', suffix='local_improvement'),
+                  worse='Increased insufficiency', better='Reduced insufficiency', suffix='local_improvement'),
 }
 
 
 def metric_cols(kind):
-    cols = [f'{m}_{METRICS[kind]["suffix"]}' for m in MODES]
-    return cols + (['total_improvement_pp'] if kind == 'weighted' else [])
+    return [f'{m}_{METRICS[kind]["suffix"]}' for m in MODES]
 
 
 def nice_ceiling(v):
-    """
-    Round up to a readable number, but with finer steps than
-    1, 2, 2.5, 5, 10 so we avoid jumping too quickly to 100.
-    """
-    power = 10.0 ** np.floor(np.log10(v))
-    for k in (1, 1.5, 2, 3, 4, 5, 6, 8, 10):
-        if k * power >= v:
-            return float(k * power)
-    return float(10 * power)
+    power = 10.**np.floor(np.log10(v))
+    return float(next(k*power for k in (1,1.5,2,2.5,3,4,5,6,8,10) if k*power >= v))
 
 
 def scale(maps, kind, override=None):
@@ -454,21 +476,36 @@ def scale(maps, kind, override=None):
     require(np.isfinite(vals).all(), f'Non-finite {kind} map values')
     nonzero = np.abs(vals[np.abs(vals) > TOL*factor])
     raw = float(np.quantile(nonzero, .95)) if len(nonzero) else 0.
+    median = float(np.median(nonzero)) if len(nonzero) else 0.
     limit = float(override) if override is not None else nice_ceiling(raw) if raw > 0 else 1.
     require(np.isfinite(limit) and limit > 0, 'Colour limit must be finite and positive')
     if kind == 'jobs' and override is None:
         limit = max(2., limit)
+    # Asinh keeps zero continuous, expands small changes and compresses the tails.
+    # All panels use the exact same transform; values/fitness are not transformed.
+    width = min(limit/3., max(median, limit/30.))
+    inner = min(limit/2., nice_ceiling(width))
+    if kind == 'jobs':
+        inner = max(1., round(inner))
     below, above = int((vals < -limit).sum()), int((vals > limit).sum())
     extend = 'both' if below and above else 'min' if below else 'max' if above else 'neither'
-    return dict(limit=limit, percentile98_nonzero=raw, below=below, above=above,
-                extend=extend, min=float(vals.min()) if len(vals) else 0.,
+    return dict(limit=limit, percentile95_nonzero=raw, median_nonzero=median,
+                linear_width=width, ticks=[-limit,-inner,0.,inner,limit],
+                below=below, above=above, extend=extend,
+                nonzero_count=int(len(nonzero)), total_count=int(len(vals)),
+                min=float(vals.min()) if len(vals) else 0.,
                 max=float(vals.max()) if len(vals) else 0.)
+
+
+def map_norm(limits, clip=False):
+    return AsinhNorm(linear_width=limits['linear_width'], vmin=-limits['limit'],
+                     vmax=limits['limit'], clip=clip)
 
 
 def hex_map(ax, grid, col, kind, limits, muni, bounds, decorate=False):
     values = grid[col].to_numpy(float)*METRICS[kind]['factor']
     values[np.abs(values) <= TOL*METRICS[kind]['factor']] = 0.
-    norm = Normalize(-limits['limit'], limits['limit'], clip=True)
+    norm = map_norm(limits, clip=True)
     rgba = CHANGE_CMAP(norm(values))
     from matplotlib.colors import to_rgba
     rgba[grid.population.to_numpy() <= 0] = to_rgba(NO_RESIDENTS)
@@ -522,14 +559,15 @@ def heat_legend(fig, kind, limits):
     y=.42
     cbax=ax_inches(fig,x,y,bw,.14)
     lim=limits['limit']
-    ticks=np.linspace(-lim,lim,5)
-    sm=ScalarMappable(norm=Normalize(-lim,lim),cmap=CHANGE_CMAP)
+    ticks=limits['ticks']
+    sm=ScalarMappable(norm=map_norm(limits),cmap=CHANGE_CMAP)
     cb=fig.colorbar(sm,cax=cbax,orientation='horizontal',ticks=ticks,extend=limits['extend'])
     cb.set_ticklabels([tick_label(t,kind) for t in ticks])
+    cb.ax.minorticks_off()
     cb.ax.tick_params(labelsize=8, length=2, pad=2)
     cb.outline.set_linewidth(.5)
     met=METRICS[kind]
-    text_inches(fig,w/2,.84,met['label'],ha='center',va='center',fontsize=8)
+    text_inches(fig,w/2,.84,met['label']+' (asinh scale)',ha='center',va='center',fontsize=8)
     text_inches(fig,x,.66,met['worse'],ha='left',va='center',fontsize=8,color='#9b410b')
     text_inches(fig,w/2,.66,'No change',ha='center',va='center',fontsize=8)
     text_inches(fig,x+bw,.66,met['better'],ha='right',va='center',fontsize=8,color='#174d80')
@@ -538,110 +576,85 @@ def heat_legend(fig, kind, limits):
                handlelength=1.1,handletextpad=.4,borderpad=0.)
 
 
-def appendix(a, item, record, bounds, muni, kind, limits):
-    """One alternative: one large intervention map, three smaller modal maps."""
+def panel_heading(fig, x, y, letter, label, contribution=None):
+    # A two-line heading is essential in the narrow IEEE panels.
+    heading = f'({letter}) {label}'
+    if contribution is not None:
+        heading += f'\n{contribution:+.3f} pp'
+    text_inches(fig,x,y,heading,ha='center',va='bottom',fontsize=8.5,linespacing=1.15)
+
+
+def ratio(bounds):
+    return (bounds[3]-bounds[1])/(bounds[2]-bounds[0])
+
+
+def zoom_note(fig,x,y,lines,bounds):
+    visible=100*visible_length(lines,bounds)/lines.length_m.sum()
+    text_inches(fig,x,y,f'Urban detail ({visible:.0f}% of intervention length shown)',
+                ha='center',va='center',fontsize=7.5,color='#444444')
+
+
+def appendix(a, item, record, hex_bounds, net_bounds, muni, kind, limits):
+    """One large network detail above three full-extent modal maps."""
     grid,streets,lines=item
     w=TEXT_WIDTH
-    ratio=(bounds[3]-bounds[1])/(bounds[2]-bounds[0])
-    margin=.12; gap=.10
-    mw=(w-2*margin-2*gap)/3
-    mh=mw*ratio
-    nw=w*.68
-    nh=nw*ratio
-    bottom=1.04
-    # Legend at the right of the large network map; never overlays geography.
-    net_bottom=bottom+mh+.48
-    h=net_bottom+nh+.55
+    margin=.12; gap=.15
+    mw=(w-2*margin-2*gap)/3; mh=mw*ratio(hex_bounds)
+    nw=w*.76; nh=nw*ratio(net_bounds)
+    bottom=1.05
+    modal_top=bottom+mh
+    # Dedicated title and legend rows: no overlapping axes or legends.
+    legend_y=modal_top+.66
+    net_bottom=legend_y+.49
+    h=net_bottom+nh+.51
     fig=plt.figure(figsize=(w,h))
     title=f'A{record["alternative"]}: {record["budget_km"]:.2f} km, {record["gain_pp"]:+.3f} pp fitness gain'
-    text_inches(fig,w/2,h-.08,title,ha='center',va='top',fontsize=10)
-    text_inches(fig,margin+nw/2,net_bottom+nh+.07,'(a) Road-space interventions',ha='center',va='bottom',fontsize=9)
-    ax=ax_inches(fig,margin,net_bottom,nw,nh)
-    network_map(ax,grid,streets,lines,muni,bounds,True)
-    network_legend(fig,(margin+nw+w)/2,net_bottom+nh/2,muni)
+    text_inches(fig,w/2,h-.055,title,ha='center',va='top',fontsize=10)
+    panel_heading(fig,w/2,net_bottom+nh+.045,'a','Road-space interventions')
+    network_map(ax_inches(fig,(w-nw)/2,net_bottom,nw,nh),grid,streets,lines,muni,net_bounds,True)
+    zoom_note(fig,w/2,net_bottom-.10,lines,net_bounds)
+    network_legend(fig,w/2,legend_y,muni,ncol=3)
     for j,(m,label) in enumerate(MODES.items()):
         x=margin+j*(mw+gap)
-        ax=ax_inches(fig,x,bottom,mw,mh)
         col=f'{m}_{METRICS[kind]["suffix"]}'
-        hex_map(ax,grid,col,kind,limits,muni,bounds,False)
-        heading=f'({chr(98+j)}) {label}'
-        if kind == 'weighted':
-            heading+=f' ({grid[col].sum():+.3f} pp)'
-        text_inches(fig,x+mw/2,bottom+mh+.08,heading,ha='center',va='bottom',fontsize=8.5)
+        hex_map(ax_inches(fig,x,bottom,mw,mh),grid,col,kind,limits,muni,hex_bounds)
+        panel_heading(fig,x+mw/2,modal_top+.055,chr(98+j),label,
+                      float(grid[col].sum()) if kind=='weighted' else None)
     heat_legend(fig,kind,limits)
     name=f'F4_A{record["alternative"]}' + ('' if kind=='weighted' else f'_{kind}')
     save(a,fig,name)
 
 
-def main_pair(a, maps, records, pair, bounds, muni, limits):
-    """
-    Thesis figure:
-    two alternatives side by side (A1 vs A3 by default),
-    each with one intervention map on top and three modal panels below.
-    """
-    w = TEXT_WIDTH
-    ratio = (bounds[3] - bounds[1]) / (bounds[2] - bounds[0])
+def main_pair(a, maps, records, pair, hex_bounds, net_bounds, muni, limits):
+    """A1/A3 columns, two zoomed networks and four full-extent bicycle/PT maps."""
+    w=TEXT_WIDTH
+    margin=.10; colgap=.20; innergap=.12
+    cw=(w-2*margin-colgap)/2; nh=cw*ratio(net_bounds)
+    mw=(cw-innergap)/2; mh=mw*ratio(hex_bounds)
+    bottom=1.05
+    modal_top=bottom+mh
+    legend_y=modal_top+.66
+    net_bottom=legend_y+.49
+    h=net_bottom+nh+.51
+    fig=plt.figure(figsize=(w,h))
+    for j,i in enumerate(pair):
+        grid,streets,lines=maps[i-1]
+        r=records[i-1]
+        x=margin+j*(cw+colgap)
+        text_inches(fig,x+cw/2,h-.055,f'A{i}: {r["budget_km"]:.2f} km, {r["gain_pp"]:+.3f} pp',
+                    ha='center',va='top',fontsize=10)
+        panel_heading(fig,x+cw/2,net_bottom+nh+.045,chr(97+j),'Road-space interventions')
+        network_map(ax_inches(fig,x,net_bottom,cw,nh),grid,streets,lines,muni,net_bounds,j==0)
+        zoom_note(fig,x+cw/2,net_bottom-.10,lines,net_bounds)
+        for k,m in enumerate(('bike','pt')):
+            xm=x+k*(mw+innergap)
+            col=f'{m}_improvement_pp'
+            hex_map(ax_inches(fig,xm,bottom,mw,mh),grid,col,'weighted',limits,muni,hex_bounds)
+            panel_heading(fig,xm+mw/2,modal_top+.055,chr(99+2*j+k),MODES[m],float(grid[col].sum()))
+    network_legend(fig,w/2,legend_y,muni,ncol=3)
+    heat_legend(fig,'weighted',limits)
+    save(a,fig,'F4_main')
 
-    outer_margin = 0.10
-    between_cols = 0.18
-    inner_gap = 0.08
-
-    col_w = (w - 2 * outer_margin - between_cols) / 2
-    map_w = col_w
-    map_h = map_w * ratio
-
-    modal_w = (col_w - 2 * inner_gap) / 3
-    modal_h = modal_w * ratio
-
-    bottom = 1.10
-    top_map_bottom = bottom + modal_h + 0.58
-    h = top_map_bottom + map_h + 0.70
-
-    fig = plt.figure(figsize=(w, h))
-
-    for j, i in enumerate(pair):
-        grid, streets, lines = maps[i - 1]
-        r = records[i - 1]
-        x0 = outer_margin + j * (col_w + between_cols)
-
-        # Column title
-        text_inches(
-            fig, x0 + col_w / 2, h - 0.06,
-            f'Alternative A{i} — {r["budget_km"]:.2f} km, {r["gain_pp"]:+.3f} pp',
-            ha='center', va='top', fontsize=10
-        )
-
-        # Top intervention map
-        text_inches(
-            fig, x0 + col_w / 2, top_map_bottom + map_h + 0.06,
-            '(a) Road-space interventions' if j == 0 else '(e) Road-space interventions',
-            ha='center', va='bottom', fontsize=9
-        )
-        ax_top = ax_inches(fig, x0, top_map_bottom, map_w, map_h)
-        network_map(ax_top, grid, streets, lines, muni, bounds, j == 0)
-
-        # Bottom modal panels
-        labels = [('car', 'Car'), ('bike', 'Bicycle'), ('pt', 'Public transport')]
-        letters_left = ['b', 'c', 'd']
-        letters_right = ['f', 'g', 'h']
-        letters = letters_left if j == 0 else letters_right
-
-        for k, (m, label) in enumerate(labels):
-            xm = x0 + k * (modal_w + inner_gap)
-            ax = ax_inches(fig, xm, bottom, modal_w, modal_h)
-            col = f'{m}_improvement_pp'
-            hex_map(ax, grid, col, 'weighted', limits, muni, bounds, False)
-
-            contrib = float(grid[col].sum())
-            text_inches(
-                fig, xm + modal_w / 2, bottom + modal_h + 0.07,
-                f'({letters[k]}) {label} ({contrib:+.3f} pp)',
-                ha='center', va='bottom', fontsize=8.5
-            )
-
-    network_legend(fig, w / 2, bottom + modal_h + 0.62, muni, ncol=3)
-    heat_legend(fig, 'weighted', limits)
-    save(a, fig, 'F4_main')
 
 def main():
     a=args()
@@ -652,30 +665,38 @@ def main():
         'pdf.fonttype':42,'ps.fonttype':42,'svg.fonttype':'none','savefig.facecolor':'white'})
     maps, records, state, pairs=load(a)
     bounds=shared_extent(maps)
+    net_bounds=intervention_extent(maps,a.network_extent)
+    for (_,_,lines),record in zip(maps,records):
+        record['network_visible_length_pct']=100*visible_length(lines,net_bounds)/lines.length_m.sum()
+    pd.DataFrame(records).to_csv(a.output/'F4_portfolio_summary.csv',index=False)
     muni=boundary(maps[0][0],a.municipalities)
-    pair = tuple(a.pair) if a.pair else (1, 3)
-    require(len(set(pair)) == 2, 'The main figure requires two different alternatives')
-    chosen = next(p for p in pairs if {p['alternative_a'], p['alternative_b']} == set(pair))
-    print(f'Main figure: A{pair[0]} and A{pair[1]}, Jaccard={chosen["jaccard"]:.6f}', flush=True)
+    pair=tuple(a.pair) if a.pair else (1,3)
+    require(len(set(pair))==2,'The main figure requires two different alternatives')
+    chosen=next(p for p in pairs if {p['alternative_a'],p['alternative_b']}==set(pair))
+    print(f'Main figure: A{pair[0]} and A{pair[1]}, Jaccard={chosen["jaccard"]:.6f}',flush=True)
     kinds=['weighted','jobs','local'] if a.appendix_metric=='all' else [a.appendix_metric]
     scales={kind:scale(maps,kind,a.weighted_limit if kind=='weighted' else None)
             for kind in sorted(set(kinds)|{'weighted'})}
     settings=dict(seed=int(state['seed']),strategy=STRATEGY,portfolio_cap=.85,portfolio_size=5,
-        crs='EPSG:2056',extent=list(bounds),main_pair=list(pair),main_pair_jaccard=chosen['jaccard'],
-        main_pair_rule='minimum exact-intervention Jaccard among the five verified alternatives' if not a.pair else 'manual override',
+        crs='EPSG:2056',extent=list(bounds),hexagon_extent=list(bounds),
+        intervention_extent=list(net_bounds),
+        intervention_extent_rule='manual override' if a.network_extent else 'Pooled length-weighted 5th–95th percentiles of intervention segment midpoints plus 5% padding (minimum 150 m); peripheral interventions may be outside the detail view.',
+        visible_length_pct={str(r['alternative']):r['network_visible_length_pct'] for r in records},
+        main_modes=['bike','pt'],appendix_modes=list(MODES),main_pair=list(pair),main_pair_jaccard=chosen['jaccard'],
+        main_pair_rule='A1 and A3 chosen for comparison of high-quality allocations at different intervention lengths' if not a.pair else 'manual override',
         appendix_metrics=kinds, scales=scales,metric_definitions=METRICS,
-        scale_rule='Symmetric linear colour scale; upper magnitude rounded up from pooled 98th percentile of nonzero inhabited-cell absolute changes. Weighted scale pools all modes and aggregate across all five alternatives. Outliers saturate in colour only; arrows indicate saturation.',
+        scale_rule='Symmetric asinh colour scale; upper magnitude rounded up from pooled 95th percentile of nonzero inhabited-cell absolute modal changes across all five alternatives and three modes. Linear width is the pooled median constrained to [limit/30, limit/3]. Outliers saturate in colour only; arrows indicate saturation. All scores and exported data remain untransformed.',
         weighted_scale_override=a.weighted_limit, zero_tolerance=TOL,reference=str(a.reference),
         reference_sha256=sha(a.reference),origins_sha256=sha(a.origins),baseline=str(a.baseline),
         verification=str(a.verification),portfolio_csv_sha256=sha(a.members),
         display='Physical MATSim endpoint chords; directional interventions collapsed for display only; all budget records retained in statistics.')
     (a.output/'F4_map_settings.json').write_text(json.dumps(settings,indent=2)+'\n')
-    main_pair(a,maps,records,pair,bounds,muni,scales['weighted'])
+    main_pair(a,maps,records,pair,bounds,net_bounds,muni,scales['weighted'])
     for item,r in zip(maps,records):
         grid=item[0]
         pd.DataFrame(grid.drop(columns='geometry')).to_csv(a.output/f'F4_A{r["alternative"]}_hexagons.csv.gz',index=False,compression='gzip')
         for kind in kinds:
-            appendix(a,item,r,bounds,muni,kind,scales[kind])
+            appendix(a,item,r,bounds,net_bounds,muni,kind,scales[kind])
 
 
 if __name__=='__main__':
