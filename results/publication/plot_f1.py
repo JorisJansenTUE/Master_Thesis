@@ -123,7 +123,7 @@ def plot(curves,out,name,usetex):
     axs[0].yaxis.set_major_formatter(FuncFormatter(lambda x,pos: f'{x:g}'))
 
     axs[1].set_ylim(0,1)
-    axs[1].set_yticks([0,.25,.5,.75,1])
+    axs[1].set_yticks([0,.2,.4,.6,0.8,1])
     axs[1].set_ylabel('Top-10 recall')
     axs[1].yaxis.set_major_formatter(FuncFormatter(lambda x,pos: f'{x:g}'))
     axs[1].set_xlabel('Retained intervention sets',labelpad=5)
