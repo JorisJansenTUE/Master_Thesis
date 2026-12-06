@@ -340,7 +340,10 @@ def load(a):
         records.append(dict(alternative=i, scenario=r.scenario, config_hash=r.config_hash,
                             verified_fitness=sf['fitness'], gain_pp=gain, budget_km=budget/1000,
                             threshold_jobs=threshold, recovery_pct=r.recovery_pct,
-                            **{f'{m}_contribution_pp': float(grid[f'{m}_improvement_pp'].sum()) for m in MODES}))
+                            **{f'{m}_contribution_pp': float(grid[f'{m}_improvement_pp'].sum()) for m in MODES},
+                            **{f'{row.mode}_{field}': float(getattr(row, field))
+                               for row in stats.itertuples(index=False)
+                               for field in ('baseline_sufficient_pct', 'scenario_sufficient_pct')}))
         maps.append((grid, streets, lines))
         print(f'A{i}: {r.scenario}, {gain:+.6f} pp, {budget/1000:.3f} km', flush=True)
     pairs = []
@@ -594,12 +597,20 @@ def heat_legend(fig, kind, limits):
                handlelength=1.1,handletextpad=.4,borderpad=0.)
 
 
-def panel_heading(fig, x, y, letter, label, contribution=None):
+def panel_heading(fig, x, y, letter, label, sufficient=None):
     # A two-line heading is essential in the narrow IEEE panels.
     heading = f'({letter}) {label}'
-    if contribution is not None:
-        heading += f'\n{contribution:+.3f} pp'
+    if sufficient is not None:
+        baseline, scenario = sufficient
+        pct = r'\%' if plt.rcParams['text.usetex'] else '%'
+        heading += f'\nSufficient: {baseline:.1f}{pct} ' + r'$\rightarrow$' + f' {scenario:.1f}{pct}'
     text_inches(fig,x,y,heading,ha='center',va='bottom',fontsize=8.5,linespacing=1.15)
+
+
+def sufficient_shares(record, mode):
+    """Population share at or above the fixed baseline sufficiency threshold."""
+    return (record[f'{mode}_baseline_sufficient_pct'],
+            record[f'{mode}_scenario_sufficient_pct'])
 
 
 def ratio(bounds):
@@ -626,7 +637,7 @@ def appendix(a, item, record, hex_bounds, net_bounds, muni, kind, limits):
     net_bottom=legend_y+.49
     h=net_bottom+nh+.51
     fig=plt.figure(figsize=(w,h))
-    title=f'A{record["alternative"]}: {record["budget_km"]:.2f} km, {record["gain_pp"]:+.3f} pp fitness gain'
+    title=f'A{record["alternative"]}: {record["budget_km"]:.2f} km'
     text_inches(fig,w/2,h-.055,title,ha='center',va='top',fontsize=10)
     panel_heading(fig,w/2,net_bottom+nh+.045,'a','Road-space interventions')
     network_map(ax_inches(fig,(w-nw)/2,net_bottom,nw,nh),grid,streets,lines,a.water_geometry,net_bounds,True)
@@ -637,7 +648,7 @@ def appendix(a, item, record, hex_bounds, net_bounds, muni, kind, limits):
         col=f'{m}_{METRICS[kind]["suffix"]}'
         hex_map(ax_inches(fig,x,bottom,mw,mh),grid,col,kind,limits,muni,hex_bounds)
         panel_heading(fig,x+mw/2,modal_top+.055,chr(98+j),label,
-                      float(grid[col].sum()) if kind=='weighted' else None)
+                      sufficient_shares(record, m))
     heat_legend(fig,kind,limits)
     name=f'F4_A{record["alternative"]}' + ('' if kind=='weighted' else f'_{kind}')
     save(a,fig,name)
@@ -659,7 +670,7 @@ def main_pair(a, maps, records, pair, hex_bounds, net_bounds, muni, limits):
         grid,streets,lines=maps[i-1]
         r=records[i-1]
         x=margin+j*(cw+colgap)
-        text_inches(fig,x+cw/2,h-.055,f'A{i}: {r["budget_km"]:.2f} km, {r["gain_pp"]:+.3f} pp',
+        text_inches(fig,x+cw/2,h-.055,f'A{i}: {r["budget_km"]:.2f} km',
                     ha='center',va='top',fontsize=10)
         panel_heading(fig,x+cw/2,net_bottom+nh+.045,chr(97+j),'Road-space interventions')
         network_map(ax_inches(fig,x,net_bottom,cw,nh),grid,streets,lines,a.water_geometry,net_bounds,False)
@@ -668,7 +679,7 @@ def main_pair(a, maps, records, pair, hex_bounds, net_bounds, muni, limits):
             xm=x+k*(mw+innergap)
             col=f'{m}_improvement_pp'
             hex_map(ax_inches(fig,xm,bottom,mw,mh),grid,col,'weighted',limits,muni,hex_bounds)
-            panel_heading(fig,xm+mw/2,modal_top+.055,f'{chr(97+j)}{k+1}',MODES[m],float(grid[col].sum()))
+            panel_heading(fig,xm+mw/2,modal_top+.055,f'{chr(97+j)}{k+1}',MODES[m],sufficient_shares(r, m))
     network_legend(fig,w/2,legend_y,a.water_geometry,ncol=3)
     heat_legend(fig,'weighted',limits)
     save(a,fig,'F4_main')
@@ -723,6 +734,8 @@ def main():
         main_modes=['bike','pt'],appendix_modes=list(MODES),main_pair=list(pair),main_pair_jaccard=chosen['jaccard'],
         main_pair_rule='A1 and A3 chosen for comparison of high-quality allocations at different intervention lengths' if not a.pair else 'manual override',
         appendix_metrics=kinds, scales=scales,metric_definitions=METRICS,
+        modal_heading='Population-weighted percentage of residents at or above the fixed baseline accessibility sufficiency threshold, baseline to verified scenario, per mode. Unattached origins have zero accessible jobs; same population universe as the fitness calculation. Headings rounded to one decimal place; maps still show weighted insufficiency changes.',
+        intervention_heading='Total budget-counted intervention length in km (including any interventions outside the displayed urban detail extent).',
         scale_rule='Symmetric asinh colour scale; upper magnitude rounded up from pooled 95th percentile of nonzero inhabited-cell absolute modal changes across all five alternatives and three modes. Linear width is the pooled median constrained to [limit/30, limit/3]. Outliers saturate in colour only; arrows indicate saturation. All scores and exported data remain untransformed.',
         weighted_scale_override=a.weighted_limit, zero_tolerance=TOL,reference=str(a.reference),
         reference_sha256=sha(a.reference),origins_sha256=sha(a.origins),baseline=str(a.baseline),
