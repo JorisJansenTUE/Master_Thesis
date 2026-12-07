@@ -28,7 +28,7 @@ from shapely.ops import unary_union
 
 ROOT = Path.home() / 'locarno_ETH_Model'
 CRS = 'EPSG:2056'
-COLORS = dict(area='#174d80', municipality='#777e84', street='#c2c6c9', water='#e5eff5')
+COLORS = dict(area='#d67a16', municipality="#dd9c57", street='#c2c6c9', water='#e5eff5')
 
 
 def polygons(path, layer=None):
@@ -73,7 +73,7 @@ def main():
     p.add_argument('--street-index', type=Path, help='Override street_segments.csv.gz')
     p.add_argument('--output', type=Path, default=ROOT/'publication_plots')
     p.add_argument('--width-mm', type=float, default=88.6, help='Final figure width, default one IEEE column')
-    p.add_argument('--padding', type=float, default=.045, help='Relative padding around study boundary')
+    p.add_argument('--padding', type=float, default=.02, help='Relative padding around study boundary')
     p.add_argument('--simplify-m', type=float, default=0., help='Optional display-only geometry simplification in metres')
     a = p.parse_args()
     if a.width_mm <= 0 or a.padding < 0 or a.simplify_m < 0:
