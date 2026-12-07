@@ -1,4 +1,4 @@
-"""Read separate baseline and regular MATSim settings; never assume template defaults."""
+"""Read MATSim template settings and recorded production overrides."""
 import argparse, gzip, re, json
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -20,7 +20,9 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root',type=Path,default=ROOT)
     p.add_argument('--run',type=Path,help='Override GA run directory (otherwise compare both production runs)')
-    p.add_argument('--config','--baseline-config',dest='config',type=Path,required=True,help='Effective baseline MATSim output configuration')
+    p.add_argument('--config',type=Path,required=True,help='MATSim input template (base_config.xml)')
+    p.add_argument('--baseline-config',type=Path,help='Effective baseline output configuration, if available')
+    p.add_argument('--baseline-last-iteration',type=int,default=200,help='User-confirmed baseline last iteration when no effective baseline config is available')
     p.add_argument('--regular-config',type=Path,help='Effective regular intervention-scenario MATSim output configuration, if retained')
     p.add_argument('--out',type=Path)
     p.add_argument('--routing-extra',type=Path,help='Audited CSV with columns mode,parameter,value,source for custom Java/YAML routing parameters')
@@ -34,37 +36,54 @@ def main():
             if other[field]!=state[field]:raise ValueError(f'GA runs differ in {field}; inspect separately with --run')
     if int(expected["last_iteration"]) != 100:
         raise ValueError(f'Expected 100 regular scenario iterations, found {expected["last_iteration"]}')
-    baseline_modules=load_modules(a.config)
-    if int(get(baseline_modules, "controller", "lastIteration")) != 200:
-        raise ValueError("Expected the baseline configuration to specify lastIteration=200")
+    template_modules=load_modules(a.config)
+    baseline_modules=load_modules(a.baseline_config) if a.baseline_config else template_modules
     regular_modules=load_modules(a.regular_config) if a.regular_config else None
     specs=[('controller','firstIteration','First iteration'),('controller','lastIteration','Last iteration'),('qsim','flowCapacityFactor','Flow capacity factor'),('qsim','storageCapacityFactor','Storage capacity factor'),('qsim','endTime','Simulation end time'),('qsim','linkDynamics','Link dynamics'),('qsim','trafficDynamics','Traffic dynamics'),('qsim','mainMode','Network-simulated modes'),('eqasim','sampleSize','Population sample fraction'),('linkstats','writeLinkStatsInterval','Link-statistics writing interval [iterations]'),('linkstats','averageLinkStatsOverIterations','Link-statistics averaging window [iterations]'),('global','randomSeed','Simulation random seed')]
     checked={('controller','lastIteration'):'last_iteration',('linkstats','writeLinkStatsInterval'):'linkstats_interval',('linkstats','averageLinkStatsOverIterations'):'linkstats_average_iterations'}
     baseline_status_path=Path(state['baseline'])/'run_status.json'
     baseline_status=read(baseline_status_path) if baseline_status_path.is_file() else {}
-    rows=[]
+    rows=[]; audit=[]
     for mod,key,label in specs:
+        t=get(template_modules,mod,key)
         b=get(baseline_modules,mod,key)
-        r=get(regular_modules,mod,key) if regular_modules is not None else (100 if (mod,key)==("controller","lastIteration") else b)
+        r=get(regular_modules,mod,key) if regular_modules is not None else t
         field=checked.get((mod,key))
+        bs='effective baseline XML' if a.baseline_config else 'input template (assumed shared)'
+        rs='effective regular XML' if regular_modules is not None else 'input template (assumed shared)'
         if field:
             actual_baseline=baseline_status.get(field)
-            if field != 'last_iteration' and actual_baseline is not None and (b is None or int(b)!=int(actual_baseline)):
-                raise ValueError(f'Baseline config differs from baseline run status: {field}: {b} vs {actual_baseline}')
+            if a.baseline_config:
+                if actual_baseline is not None and (b is None or int(b)!=int(actual_baseline)):
+                    print(f'WARNING: effective baseline XML differs from baseline run status: {field}: {b} vs {actual_baseline}')
+            elif field=='last_iteration':
+                b=a.baseline_last_iteration; bs='user-confirmed baseline setting'
+                if actual_baseline is not None and int(b)!=int(actual_baseline):
+                    print(f'WARNING: baseline run status records {actual_baseline}; reporting user-confirmed {b} for baseline {field}.')
+            else:
+                b=actual_baseline; bs='baseline run status' if b is not None else 'unverified'
+                if b is not None and (t is None or int(t)!=int(b)):
+                    print(f'Baseline {field}: template={t}, recorded={b}')
             recorded=expected.get(field)
-            if recorded is not None:
-                if r is None or int(r)!=int(recorded):
-                    raise ValueError(f'Regular config differs from production GA: {field}: {r} vs {recorded}')
-        if b is None:print('Missing baseline parameter:',mod,key)
+            if recorded is None:
+                raise ValueError(f'GA state does not record {field}')
+            if regular_modules is not None and (r is None or int(r)!=int(recorded)):
+                raise ValueError(f'Effective regular config differs from production GA: {field}: {r} vs {recorded}')
+            r=recorded; rs='production GA expected_simulation'
+            if t is None or int(t)!=int(r):
+                print(f'Production override {field}: template={t}, production={r}')
+        if b is None:print('Unverified baseline parameter:',mod,key)
         if r is None:print('Unverified regular-scenario parameter:',mod,key)
         if b is not None or r is not None:rows.append((label,b,r))
+        audit.append(dict(parameter=label,template=t,baseline=b,baseline_source=bs,regular=r,regular_source=rs))
     caption='MATSim simulation parametrization for the baseline and regular intervention scenarios.'
-    if regular_modules is None:
-        caption+=' The baseline and regular scenarios differ only in the last iteration (200 and 100, respectively); shared settings are taken from the baseline configuration.'
+    if not a.baseline_config:
+        caption+=' The baseline last iteration is user-confirmed; baseline link statistics settings are taken from the recorded run status.'
+    if regular_modules is None or not a.baseline_config:
+        caption+=' Other settings without effective output configurations are taken from the input template.'
     table(out,'app_matsim_parameters',caption,['Parameter','Baseline','Regular scenarios'],rows,wide=True)
-    # Use the actual regular configuration for route-choice extraction when available.
-    modules=regular_modules if regular_modules is not None else baseline_modules
-    route_source='regular scenario' if regular_modules is not None else 'baseline'
+    modules=regular_modules if regular_modules is not None else template_modules
+    route_source='regular scenario' if regular_modules is not None else 'input template'
     # Export candidate car/bike router settings with XML context, including nested parameter sets.
     route=[]
     def visit(node,path,mode=''):
@@ -91,6 +110,6 @@ def main():
         if not extra or any(not all(x.get(k) for k in ('mode','parameter','value','source')) for x in extra):raise ValueError('Expected audited mode,parameter,value,source CSV')
         table(out,'app_matsim_car_bike_routing','Car and bicycle route-choice parameters.',['Mode / parameter','Value'],[(x['mode']+' / '+x['parameter'],x['value']) for x in extra],wide=True)
         (out/'routing_manual_provenance.json').write_text(json.dumps(extra,indent=2))
-    (out/'matsim_config_provenance.json').write_text(json.dumps({'baseline_config':str(a.config),'regular_config':str(a.regular_config) if a.regular_config else None,'baseline_run_status':str(baseline_status_path) if baseline_status else None,'ga_states':[str(path/'optimization_state.json') for path in run_paths],'expected_simulation':expected,'fitness_settings':f,'routing_xml_source':route_source,'assumption': 'Baseline and regular scenarios share all listed settings except lastIteration' if regular_modules is None else None},indent=2))
+    (out/'matsim_config_provenance.json').write_text(json.dumps({'template_config':str(a.config),'baseline_config':str(a.baseline_config) if a.baseline_config else None,'regular_config':str(a.regular_config) if a.regular_config else None,'baseline_run_status':str(baseline_status_path) if baseline_status else None,'ga_states':[str(path/'optimization_state.json') for path in run_paths],'baseline_status_settings':{field:baseline_status.get(field) for field in checked.values()},'expected_simulation':expected,'fitness_settings':f,'routing_xml_source':route_source,'parameter_sources':audit},indent=2))
     print('Inspect routing_xml_candidates.csv; custom Java or YAML constants may not be represented in XML.')
 if __name__=='__main__':main()
