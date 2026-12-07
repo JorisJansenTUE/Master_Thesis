@@ -78,7 +78,7 @@ def main():
     p.add_argument('--run', type=Path, default=f4.BASE/'tt_v3_50km_seed321_fast')
     p.add_argument('--members', type=Path, default=f4.BASE/'analysis_one_stage_portfolios/portfolio_members.csv')
     p.add_argument('--verification', type=Path)
-    p.add_argument('--settings', type=Path, default=publication/'f/F4_map_settings.json')
+    p.add_argument('--settings', type=Path, default=publication/'f4/F4_map_settings.json')
     p.add_argument('--crop-bounds', nargs=4, type=float, metavar=('XMIN','YMIN','XMAX','YMAX'),
                    help='Optional exact EPSG:2056 crop, bypassing the PDF crop conversion')
     p.add_argument('--water', type=Path, help='Override the saved F4 water polygon file')
