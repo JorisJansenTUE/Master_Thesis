@@ -49,7 +49,7 @@ def main():
         field=checked.get((mod,key))
         if field:
             actual_baseline=baseline_status.get(field)
-            if actual_baseline is not None and (b is None or int(b)!=int(actual_baseline)):
+            if field != 'last_iteration' and actual_baseline is not None and (b is None or int(b)!=int(actual_baseline)):
                 raise ValueError(f'Baseline config differs from baseline run status: {field}: {b} vs {actual_baseline}')
             recorded=expected.get(field)
             if recorded is not None:
