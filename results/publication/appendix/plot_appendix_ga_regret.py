@@ -8,7 +8,7 @@ from results.publication.appendix.appendix_common import *
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--run1',type=Path,default=RUNS[0]); p.add_argument('--run2',type=Path,default=RUNS[1]); p.add_argument('--verified1',type=Path); p.add_argument('--verified2',type=Path); p.add_argument('--out',type=Path,default=OUT/'ga_regret'); p.add_argument('--usetex',action='store_true'); a=p.parse_args(); style(a.usetex); a.out.mkdir(parents=True,exist_ok=True)
     colors=['#0072B2','#D55E00']; frames=[]; discoveries=[]; bases=[]; states=[]
-    fig,axs=plt.subplots(2,1,figsize=(COLUMN_WIDTH,3.65)); fig.subplots_adjust(left=.20,right=.97,bottom=.13,top=.96,hspace=.48)
+    fig,axs=plt.subplots(2,1,figsize=(COL,3.65)); fig.subplots_adjust(left=.20,right=.97,bottom=.13,top=.96,hspace=.48)
     for i,(run,ver) in enumerate(zip((a.run1,a.run2),(a.verified1,a.verified2))):
         d,g,f0,_,_=f2.load_archive(run,ver); bases.append(f0); states.append(read_json(run/'optimization_state.json')); scale=100/(1-f0)
         d=d.sort_values(['predicted_fitness','config_hash'],ascending=[False,True]); k=np.arange(1,len(d)+1); v=d.verified_fitness.to_numpy(); pred=d.predicted_fitness.to_numpy(); best=v.max(); maxpred=pred.max()

@@ -3,7 +3,7 @@ import argparse,json
 from pathlib import Path
 import numpy as np
 from .appendix_common import ROOT,run,read,table,fmt
-from .plot_f2 import load_archive
+from results.publication.plot_f2 import load_archive
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--out',type=Path);p.add_argument('--run123',type=Path);p.add_argument('--run321',type=Path);p.add_argument('--extra',type=Path,help='Optional audited JSON: {label: [run1 value, run2 value]}');a=p.parse_args()
