@@ -67,7 +67,7 @@ def main():
     p.add_argument('--municipality-layer', help='Default for swissBOUNDARIES3D.gpkg: tlm_hoheitsgebiet')
     p.add_argument('--water', type=Path, help='Override water file recorded in F4 settings')
     p.add_argument('--water-layer')
-    p.add_argument('--settings', type=Path, default=ROOT/'publication_plots'/'F4_map_settings.json')
+    p.add_argument('--settings', type=Path, default=ROOT/'publication_plots'/'f4/F4_map_settings.json')
     p.add_argument('--run', type=Path, default=ROOT/'GA_surrogate'/'tt_v3_50km_seed321_fast')
     p.add_argument('--network', type=Path, help='Override baseline MATSim network.xml.gz')
     p.add_argument('--street-index', type=Path, help='Override street_segments.csv.gz')
