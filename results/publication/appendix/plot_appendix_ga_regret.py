@@ -3,7 +3,7 @@ import argparse
 import numpy as np
 import pandas as pd
 from results.publication import plot_f2 as f2
-from results.publication.appendix_common import *
+from results.publication.appendix.appendix_common import *
 
 def main():
     p=argparse.ArgumentParser(description=__doc__); p.add_argument('--run1',type=Path,default=RUNS[0]); p.add_argument('--run2',type=Path,default=RUNS[1]); p.add_argument('--verified1',type=Path); p.add_argument('--verified2',type=Path); p.add_argument('--out',type=Path,default=OUT/'ga_regret'); p.add_argument('--usetex',action='store_true'); a=p.parse_args(); style(a.usetex); a.out.mkdir(parents=True,exist_ok=True)

@@ -9,7 +9,7 @@ from matplotlib.colors import Normalize, LinearSegmentedColormap, AsinhNorm
 from matplotlib.cm import ScalarMappable
 from matplotlib.patches import Patch
 from .appendix_common import ROOT, OUT, WIDTH, COL, MODES, COLORS, style, save, read, run, table
-from . import plot_f4 as f4
+import results.publication.plot_f4 as f4
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--run',type=Path);p.add_argument('--out',type=Path);p.add_argument('--origins',type=Path);p.add_argument('--municipalities',type=Path);p.add_argument('--usetex',action='store_true');a=p.parse_args()

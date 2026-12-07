@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import matplotlib.pyplot as plt
 from .appendix_common import ROOT,WIDTH,COLORS,style,save,run
-from .plot_f2 import load_archive
+from results.publication.plot_f2 import load_archive
 
 def main():
     p=argparse.ArgumentParser(description=__doc__);p.add_argument('--root',type=Path,default=ROOT);p.add_argument('--out',type=Path);p.add_argument('--run123',type=Path);p.add_argument('--run321',type=Path);p.add_argument('--verified123',type=Path);p.add_argument('--verified321',type=Path);p.add_argument('--usetex',action='store_true');a=p.parse_args();out=a.out or a.root/'publication_plots'/'appendix';out.mkdir(parents=True,exist_ok=True);style(a.usetex)
